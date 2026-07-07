@@ -34,20 +34,35 @@ void imu_channel_select() {
     IMU1 = config->swap_gyros ? PIN_SPI_CS0 : PIN_SPI_CS1;
 }
 
+#ifdef DEVICE_HAS_LSM6DSV
+void imu_fifo_flush(uint8_t cs) {
+    bus_spi_write(cs, IMU_FIFO_CTRL4, IMU_FIFO_CTRL4_BYPASS);
+    bus_spi_write(cs, IMU_FIFO_CTRL4, IMU_FIFO_CTRL4_STREAM);
+}
+#endif
+
 void imu_init_single(uint8_t cs, uint8_t gyro_conf) {
     uint8_t id = bus_spi_read_one(cs, IMU_READ | IMU_WHO_AM_I);
+    bus_spi_write(cs, IMU_CTRL3_C, IMU_CTRL3_C_BDU);
     bus_spi_write(cs, IMU_CTRL1_XL, IMU_CTRL1_XL_2G);
     bus_spi_write(cs, IMU_CTRL8_XL, IMU_CTRL8_XL_LP);
     #ifdef DEVICE_HAS_LSM6DSV
         bus_spi_write(cs, IMU_CTRL9_XL, IMU_CTRL9_XL_LP);
         bus_spi_write(cs, IMU_CTRL2_G, IMU_CTRL2_G_ODR);
         bus_spi_write(cs, IMU_CTRL6_G, gyro_conf);
+        bus_spi_write(cs, IMU_FIFO_CTRL4, IMU_FIFO_CTRL4_BYPASS);
+        bus_spi_write(cs, IMU_FIFO_CTRL3, IMU_FIFO_CTRL3_G_7680);
+        bus_spi_write(cs, IMU_FIFO_CTRL4, IMU_FIFO_CTRL4_STREAM);
     #else
         bus_spi_write(cs, IMU_CTRL2_G, gyro_conf);
     #endif
     uint8_t xl = bus_spi_read_one(cs, IMU_READ | IMU_CTRL1_XL);
     uint8_t g = bus_spi_read_one(cs, IMU_READ | IMU_CTRL2_G);
     info("  IMU cs=%i id=0x%02x xl=0b%08i g=0b%08i\n", cs, id, bin(xl), bin(g));
+    #ifdef DEVICE_HAS_LSM6DSV
+        uint8_t fifo = bus_spi_read_one(cs, IMU_READ | IMU_FIFO_CTRL4);
+        info("  IMU cs=%i fifo=0b%08i\n", cs, bin(fifo));
+    #endif
     if (id == 0x00) {
         warn("Gyro was not able to initialize\n");
         config_set_problem(PROBLEM_GYRO, true);
@@ -80,34 +95,38 @@ void imu_power_off() {
     imu_power_off_single(IMU1);
 }
 
+Vector imu_gyro_vector(uint8_t cs, double x, double y, double z) {
+    double offset_x = (cs==PIN_SPI_CS0) ? offset_gyro_0_x : offset_gyro_1_x;
+    double offset_y = (cs==PIN_SPI_CS0) ? offset_gyro_0_y : offset_gyro_1_y;
+    double offset_z = (cs==PIN_SPI_CS0) ? offset_gyro_0_z : offset_gyro_1_z;
+    #if defined DEVICE_ALPAKKA_V0
+        return (Vector){
+            x - offset_x,
+            y - offset_y,
+            z - offset_z,
+        };
+    #elif defined DEVICE_ALPAKKA_LITE
+        return (Vector){
+            -x - offset_x,
+            -y - offset_y,
+            z - offset_z,
+        };
+    #else /* DEVICE_ALPAKKA_V1 */
+        return (Vector){
+            x - offset_x,
+            -y - offset_y,
+            -z - offset_z,
+        };
+    #endif
+}
+
 Vector imu_read_gyro_bits(uint8_t cs) {
     uint8_t buf[6];
     bus_spi_read(cs, IMU_READ | IMU_OUTX_L_G, buf, 6);
     int16_t y =  (((int16_t)buf[1] << 8) | (int16_t)buf[0]);
     int16_t z =  (((int16_t)buf[3] << 8) | (int16_t)buf[2]);
     int16_t x = -(((int16_t)buf[5] << 8) | (int16_t)buf[4]);
-    double offset_x = (cs==PIN_SPI_CS0) ? offset_gyro_0_x : offset_gyro_1_x;
-    double offset_y = (cs==PIN_SPI_CS0) ? offset_gyro_0_y : offset_gyro_1_y;
-    double offset_z = (cs==PIN_SPI_CS0) ? offset_gyro_0_z : offset_gyro_1_z;
-    #if defined DEVICE_ALPAKKA_V0
-        return (Vector){
-            (double)x - offset_x,
-            (double)y - offset_y,
-            (double)z - offset_z,
-        };
-    #elif defined DEVICE_ALPAKKA_LITE
-        return (Vector){
-            -(double)x - offset_x,
-            -(double)y - offset_y,
-            (double)z - offset_z,
-        };
-    #else /* DEVICE_ALPAKKA_V1 */
-        return (Vector){
-            (double)x - offset_x,
-            -(double)y - offset_y,
-            -(double)z - offset_z,
-        };
-    #endif
+    return imu_gyro_vector(cs, x, y, z);
 }
 
 Vector imu_read_accel_bits(uint8_t cs) {
@@ -140,6 +159,41 @@ Vector imu_read_accel_bits(uint8_t cs) {
     #endif
 }
 
+#ifdef DEVICE_HAS_LSM6DSV
+// Read and average every unread gyro sample batched in the FIFO since the
+// previous tick (~8 samples at 7.68 kHz ODR and 1 kHz tick).
+Vector imu_read_gyro_fifo(uint8_t cs) {
+    // Unread record count (9 bits across both status registers).
+    uint8_t status[2];
+    bus_spi_read(cs, IMU_READ | IMU_FIFO_STATUS1, status, 2);
+    uint16_t count = status[0] | ((status[1] & 0b1) << 8);
+    if (count == 0) return imu_read_gyro_bits(cs);
+    if (count > IMU_FIFO_MAX_RECORDS) {
+        // Stale backlog (stalled tick): discard it and take a fresh sample.
+        imu_fifo_flush(cs);
+        return imu_read_gyro_bits(cs);
+    }
+    // Each record is a tag byte followed by 6 data bytes; the read address
+    // rolls back to the tag register automatically during burst reads.
+    uint8_t buf[IMU_FIFO_MAX_RECORDS * 7];
+    bus_spi_read(cs, IMU_READ | IMU_FIFO_DATA_OUT_TAG, buf, count * 7);
+    double x = 0;
+    double y = 0;
+    double z = 0;
+    uint16_t valid = 0;
+    for(uint16_t i=0; i<count; i++) {
+        uint8_t *record = &buf[i * 7];
+        if ((record[0] >> 3) != IMU_FIFO_TAG_GYRO) continue;
+        y +=  (int16_t)(((int16_t)record[2] << 8) | (int16_t)record[1]);
+        z +=  (int16_t)(((int16_t)record[4] << 8) | (int16_t)record[3]);
+        x += -(int16_t)(((int16_t)record[6] << 8) | (int16_t)record[5]);
+        valid++;
+    }
+    if (valid == 0) return imu_read_gyro_bits(cs);
+    return imu_gyro_vector(cs, x/valid, y/valid, z/valid);
+}
+#endif
+
 Vector imu_read_gyro_burst(uint8_t cs, uint8_t samples) {
     double x = 0;
     double y = 0;
@@ -157,8 +211,13 @@ Vector imu_read_gyro_burst(uint8_t cs, uint8_t samples) {
 }
 
 Vector imu_read_gyro() {
-    Vector gyro0 = imu_read_gyro_burst(IMU0, CFG_IMU_TICK_SAMPLES/8*1);
-    Vector gyro1 = imu_read_gyro_burst(IMU1, CFG_IMU_TICK_SAMPLES/8*7);
+    #ifdef DEVICE_HAS_LSM6DSV
+        Vector gyro0 = imu_read_gyro_fifo(IMU0);
+        Vector gyro1 = imu_read_gyro_fifo(IMU1);
+    #else
+        Vector gyro0 = imu_read_gyro_burst(IMU0, CFG_IMU_TICK_SAMPLES/8*1);
+        Vector gyro1 = imu_read_gyro_burst(IMU1, CFG_IMU_TICK_SAMPLES/8*7);
+    #endif
     double weight = max(abs(gyro1.x), abs(gyro1.y)) / 32768.0;
     double weight_0 = ramp_mid(weight, 0.2);
     double weight_1 = 1 - weight_0;
@@ -271,4 +330,9 @@ void imu_calibrate() {
         offset_accel_1_z
     );
     imu_load_calibration();
+    #ifdef DEVICE_HAS_LSM6DSV
+        // Discard samples batched while calibrating.
+        imu_fifo_flush(PIN_SPI_CS0);
+        imu_fifo_flush(PIN_SPI_CS1);
+    #endif
 }

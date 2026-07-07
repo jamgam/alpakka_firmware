@@ -17,6 +17,7 @@
 #define IMU_READ 0b10000000  // Read byte.
 #define IMU_CTRL1_XL_OFF 0b00000000  // Accelerometer value power off.
 #define IMU_CTRL2_G_OFF  0b00000000  // Gyroscope value power off.
+#define IMU_CTRL3_C_BDU  0b01000100  // Block data update (no torn reads) + register auto-increment. // [BOOT][BDU][0][0][0][IF_INC][0][SW_RESET]
 
 #if defined DEVICE_HAS_LSM6DSV
     // LSM6DSV
@@ -28,6 +29,16 @@
     #define IMU_CTRL2_G_ODR  0b00001100  // Gyroscope value for 7.68 kHz ODR. // [0][OP_MODE2][OP_MODE1][OP_MODE0][ODR3][ODR2][ODR1][ODR0]
     #define IMU_CTRL6_G_125  0b00000000  // Gyroscope value for 125 dps. // [0][LPF1_BW2][LPF1_BW1][LPF1_BW0][FS3][FS2][FS1][FS0]
     #define IMU_CTRL6_G_500  0b00000010  // Gyroscope value for 500 dps.
+    // FIFO: gyro samples are batched at full ODR and read once per tick.
+    #define IMU_FIFO_CTRL3 0x09  // FIFO batching rates address.
+    #define IMU_FIFO_CTRL4 0x0A  // FIFO mode address.
+    #define IMU_FIFO_STATUS1 0x1B  // FIFO unread record count address (bits 7:0, bit 8 in STATUS2).
+    #define IMU_FIFO_DATA_OUT_TAG 0x78  // FIFO record read address (tag byte + 6 data bytes, auto-rollback).
+    #define IMU_FIFO_CTRL3_G_7680 0b11000000  // Batch gyro at 7.68 kHz, accel not batched. // [BDR_GY3][BDR_GY2][BDR_GY1][BDR_GY0][BDR_XL3][BDR_XL2][BDR_XL1][BDR_XL0]
+    #define IMU_FIFO_CTRL4_BYPASS 0b00000000  // FIFO disabled (entering bypass also flushes it).
+    #define IMU_FIFO_CTRL4_STREAM 0b00000110  // Continuous mode, oldest records discarded when full.
+    #define IMU_FIFO_TAG_GYRO 0x01  // Sensor id (tag byte bits 7:3) of gyro records.
+    #define IMU_FIFO_MAX_RECORDS 36  // Max records read per tick, limited by the 255 byte SPI read (~8 expected at 7.68 kHz / 1 kHz tick, ~31 at 250 Hz tick).
 #elif defined DEVICE_HAS_LSM6DS3
     // LSM6DS3
     #define IMU_CTRL1_XL_2G 0b10100000 // Accelerometer value for 2G range at 6.66 kHz ODR
