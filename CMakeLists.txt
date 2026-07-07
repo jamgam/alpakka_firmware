@@ -19,7 +19,15 @@ else()
 endif()
 
 set(PROJECT alpakka)
-set(PICO_BOARD pico)
+
+# Target board / chip selection.
+# Defaults to the RP2040 Raspberry Pi Pico. Pass -DPICO_BOARD=pico2 (or
+# BOARD=pico2 through the Makefile) to build for the RP2350 Raspberry Pi
+# Pico 2; the Pico SDK then selects the rp2350 platform automatically.
+if(NOT DEFINED PICO_BOARD)
+    set(PICO_BOARD pico)
+endif()
+message(STATUS "PICO_BOARD=${PICO_BOARD}")
 
 project(${PROJECT} C CXX ASM)
 pico_sdk_init()
@@ -59,6 +67,18 @@ endif()
 
 # Enable all warnings and promote them to errors.
 target_compile_options(${PROJECT} PRIVATE -Wall -Werror)
+
+# The pico-extras pico_sleep helper (pulled in via hardware_sleep) compiles
+# into this target and therefore inherits -Werror above. Its RP2350 code path
+# trips a false-positive -Wmaybe-uninitialized, so relax just that warning for
+# that one dependency file, without weakening -Werror for the firmware's own
+# sources. Harmless on RP2040, where the warning does not fire.
+set_source_files_properties(
+    ${PICO_SDK_EXTRAS}/src/rp2_common/pico_sleep/sleep.c
+    ${PICO_EXTRAS_PATH}/src/rp2_common/pico_sleep/sleep.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/pico-extras/src/rp2_common/pico_sleep/sleep.c
+    PROPERTIES COMPILE_OPTIONS "-Wno-error=maybe-uninitialized"
+)
 
 if(DEFINED CFG_TICK_FREQUENCY)
     message(STATUS "CFG_TICK_FREQUENCY=${CFG_TICK_FREQUENCY}")

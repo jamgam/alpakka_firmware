@@ -31,6 +31,16 @@ DEVICE=alpakka_lite make
 DEVICE=alpakka_lite CFG_TICK_FREQUENCY=500 CFG_IMU_TICK_SAMPLES=64 make
 ```
 
+## Target board (RP2040 / RP2350)
+Builds default to the RP2040 Raspberry Pi Pico. To build for the RP2350
+Raspberry Pi Pico 2, pass `BOARD=pico2`; the Pico SDK then selects the
+`rp2350` platform automatically.
+```
+DEVICE=alpakka_lite BOARD=pico2 make
+```
+Run `make clean` when switching boards, since the chip/platform is cached in
+the `build/` directory.
+
 ## Development commands
 - `DEVICE=<device> make`: Build compilation environment and build executables.
 - `make rebuild`: Build executables again using cache (faster).
