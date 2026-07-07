@@ -5,6 +5,9 @@
 #include <pico/stdlib.h>
 #include <pico/time.h>
 #include <tusb.h>
+#if PICO_RP2350
+    #include <hardware/structs/qmi.h>
+#endif
 #include "loop.h"
 #include "config.h"
 #include "wireless.h"
@@ -129,12 +132,33 @@ static void board_led() {
     #endif
 }
 
+#if PICO_RP2350
+// The RP2350 bootrom tunes the QSPI flash timing for the nominal 150 MHz
+// system clock. Slow the flash clock down and add rx sampling margin so XIP
+// reads stay in spec at the overclocked DEVICE_SYS_CLOCK, otherwise reads
+// (eg log format strings) get silently corrupted. Must run from RAM since it
+// changes the timing of the flash the code is executed from.
+static void __no_inline_not_in_flash_func(flash_timing_init)() {
+    hw_write_masked(
+        &qmi_hw->m[0].timing,
+        (3 << QMI_M0_TIMING_CLKDIV_LSB) | (2 << QMI_M0_TIMING_RXDELAY_LSB),
+        QMI_M0_TIMING_CLKDIV_BITS | QMI_M0_TIMING_RXDELAY_BITS
+    );
+}
+#endif
+
 void loop_controller_init() {
+    #if PICO_RP2350
+        flash_timing_init();  // Before overclocking.
+    #endif
     set_sys_clock_khz(DEVICE_SYS_CLOCK , true);
     led_init();
     stdio_uart_init();
     stdio_init_all();
     logging_init();
+    #if PICO_RP2350
+        info("INIT: QMI flash timing=0x%08lx\n", (unsigned long)qmi_hw->m[0].timing);
+    #endif
     title(LABEL_CONTROLLER);
     config_init();
     tusb_init();
@@ -257,6 +281,9 @@ void loop_run() {
     info("LOOP: Main loop start\n");
     uint16_t i = 0;
     logging_set_onloop(true);
+    // Absolute tick schedule, so per-tick overhead does not accumulate and
+    // the loop (and USB reports) run at a true CFG_TICK_FREQUENCY rate.
+    absolute_time_t deadline = get_absolute_time();
     while (true) {
         i++;
         // Start timer.
@@ -270,7 +297,6 @@ void loop_run() {
         #endif
         // Calculate used time.
         uint32_t used = time_us_32() - start;
-        int32_t unused = CFG_TICK_INTERVAL_IN_US - (int32_t)used;
         // Timing stats.
         if (logging_get_level() >= LOG_DEBUG) {
             static float average = 0;
@@ -282,10 +308,18 @@ void loop_run() {
                 average = max = 0;
             }
         }
+        // Overloaded tick indicator (only when the task itself overran, so
+        // that catch-up ticks below do not spam and re-block the UART).
+        if (used > CFG_TICK_INTERVAL_IN_US) info("+");
         // Idling control.
-        if (unused > 0) sleep_us((uint32_t)unused);
+        deadline = delayed_by_us(deadline, CFG_TICK_INTERVAL_IN_US);
+        if (!time_reached(deadline)) sleep_until(deadline);
         else {
-            info("+");
+            // Deadline missed: rush the next ticks to catch up, unless the
+            // stall was too long (eg calibration), then restart the schedule.
+            if (absolute_time_diff_us(deadline, get_absolute_time()) > 2 * CFG_TICK_INTERVAL_IN_US) {
+                deadline = get_absolute_time();
+            }
             sleep_us(0);  // Allow IRQ to take over even if the controller is overwhelmed.
         };
     }
