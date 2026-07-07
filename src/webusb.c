@@ -109,11 +109,17 @@ bool webusb_flush() {
             webusb_pending_section_share = 0;
         }
     } else {
+        // Pace log packets: at full 1000hz tick rate the tail bytes of
+        // back-to-back log transfers get corrupted (observed on RP2350), and
+        // logs are not latency sensitive anyway.
+        static uint32_t last_log_send = 0;
+        if (time_us_32() - last_log_send < WEBUSB_LOG_INTERVAL_US) return true;
         uint8_t len = constrain(webusb_ptr_in-webusb_ptr_out, 0, CTRL_MAX_PAYLOAD_SIZE);
         uint8_t *offset_ptr = webusb_buffer + webusb_ptr_out;
         ctrl = ctrl_log(offset_ptr, len);
         bool sent = webusb_transfer(ctrl);
         if (sent) {
+            last_log_send = time_us_32();
             webusb_ptr_out += len;
             if (webusb_ptr_out >= webusb_ptr_in) {
                 webusb_ptr_in = 0;

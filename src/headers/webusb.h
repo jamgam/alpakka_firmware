@@ -6,6 +6,7 @@
 #include "ctrl.h"
 
 #define WEBUSB_BUFFER_SIZE 2048
+#define WEBUSB_LOG_INTERVAL_US 4000  // Min time between log packets (see webusb_flush).
 
 void webusb_read();
 void webusb_write(char *msg);
