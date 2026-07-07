@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <pico/time.h>
+#include <hardware/gpio.h>
 #include <string.h>
 #include "config.h"
 #include "profile.h"
@@ -37,6 +38,104 @@ bool enabled_all = true;
 bool enabled_abxy = true;
 bool profile_led_lock = false;  // Extern.
 
+#ifdef DEVICE_ALPAKKA_LITE
+// Two dedicated physical microswitches that emit a realistic scroll-wheel
+// "flick" on each press: a burst of notches that starts fast and coasts to a
+// stop, like giving a real wheel a spin. Not passthrough- or ctrl-app-bound.
+//
+// Each entry is the cumulative delay (ms, from the moment of the press) at
+// which one scroll notch fires. Widening gaps == deceleration. hid_press of a
+// scroll action adds exactly one notch to the next mouse report, so N scheduled
+// presses == N discrete notches spread over time.
+// Relative gap *shape* between the notches of a flick, captured from a real
+// wheel flick. Only the proportions matter here: each flick is rescaled to a
+// random total duration in [MIN, MAX] ms, so the shape stays but the speed
+// varies. Every flick fires exactly SCROLL_FLICK_NOTCHES notches, so the scroll
+// distance never changes under you.
+static const uint16_t scroll_gap_base[] = {13, 11, 10, 11, 15, 19};  // measured flick shape
+#define SCROLL_FLICK_NOTCHES (1 + sizeof(scroll_gap_base) / sizeof(scroll_gap_base[0]))
+#define SCROLL_FLICK_TOTAL_MIN_MS 50.0f
+#define SCROLL_FLICK_TOTAL_MAX_MS 70.0f
+
+static bool scroll_up_state = false;
+static bool scroll_down_state = false;
+static uint64_t scroll_up_ts = 0;
+static uint64_t scroll_down_ts = 0;
+
+// Tiny xorshift32 PRNG. Self-seeds from the timer on first use; we don't need
+// cryptographic quality, just per-flick variety.
+static uint32_t scroll_rng_state = 0;
+static uint32_t scroll_rng_next() {
+    uint32_t x = scroll_rng_state ? scroll_rng_state : (time_us_32() | 1u);
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    scroll_rng_state = x;
+    return x;
+}
+// Random float in [lo, hi].
+static float scroll_rng_range(float lo, float hi) {
+    return lo + (hi - lo) * ((scroll_rng_next() & 0xFFFF) / 65535.0f);
+}
+
+// Fire one flick of the given actions (whatever the ctrl app has bound to the
+// rotary up/down slot). Each notch is a press + short release so non-scroll
+// bindings behave as taps instead of sticking; scroll bindings ignore the
+// release and just accumulate one notch, giving the flick.
+static void profile_scroll_flick(uint8_t *actions) {
+    const uint8_t gaps = SCROLL_FLICK_NOTCHES - 1;
+    // Jitter each gap of the measured shape a little for per-notch texture...
+    float w[SCROLL_FLICK_NOTCHES - 1];
+    float wsum = 0;
+    for (uint8_t i = 0; i < gaps; i++) {
+        w[i] = scroll_gap_base[i] * scroll_rng_range(0.85f, 1.15f);
+        wsum += w[i];
+    }
+    // ...then rescale the whole flick to a random total duration, so however the
+    // gaps wobbled, the flick still lands inside [MIN, MAX] ms.
+    float total = scroll_rng_range(SCROLL_FLICK_TOTAL_MIN_MS, SCROLL_FLICK_TOTAL_MAX_MS);
+    float scale = total / wsum;
+    uint32_t t = 0;  // Notch 0 fires now; the rest at their cumulative offsets.
+    for (uint8_t i = 0; i < SCROLL_FLICK_NOTCHES; i++) {
+        hid_press_multiple_later(actions, (uint16_t)t);
+        hid_release_multiple_later(actions, (uint16_t)(t + 10));
+        if (i < gaps) t += (uint32_t)(w[i] * scale + 0.5f);
+    }
+}
+
+static void profile_scroll_button(uint8_t pin, bool *state, uint64_t *ts, uint8_t *actions) {
+    bool pressed = !gpio_get(pin);  // Active-low with internal pull-up.
+    if (pressed && !*state) {
+        // Debounce the press edge (mirrors CFG_PRESS_DEBOUNCE for buttons).
+        if (time_us_64() < *ts + (CFG_PRESS_DEBOUNCE * 1000)) return;
+        *state = true;
+        *ts = time_us_64();
+        profile_scroll_flick(actions);
+    } else if (!pressed && *state) {
+        *state = false;
+        *ts = time_us_64();
+    }
+}
+
+// GP18/GP19 fire whatever the ctrl app has bound to the active profile's rotary
+// up/down slots (the Lite has no physical rotary, so those bindings are free to
+// repurpose and stay remappable in the app). Default binding is scroll up/down.
+static void profile_report_scroll_buttons(Profile *self) {
+    Rotary *r = &self->rotary;
+    profile_scroll_button(PIN_SCROLL_UP,   &scroll_up_state,   &scroll_up_ts,   r->actions[r->mode][ROTARY_UP]);
+    profile_scroll_button(PIN_SCROLL_DOWN, &scroll_down_state, &scroll_down_ts, r->actions[r->mode][ROTARY_DOWN]);
+}
+
+static void profile_scroll_buttons_init() {
+    gpio_init(PIN_SCROLL_UP);
+    gpio_set_dir(PIN_SCROLL_UP, GPIO_IN);
+    gpio_pull_up(PIN_SCROLL_UP);
+    gpio_init(PIN_SCROLL_DOWN);
+    gpio_set_dir(PIN_SCROLL_DOWN, GPIO_IN);
+    gpio_pull_up(PIN_SCROLL_DOWN);
+}
+#endif
+
 void Profile__report(Profile *self) {
     if (!enabled_all) return;
     bus_i2c_io_cache_update();
@@ -69,6 +168,9 @@ void Profile__report(Profile *self) {
         self->right_thumbstick.report(&self->right_thumbstick);
     #endif
     self->gyro.report(&self->gyro);
+    #ifdef DEVICE_ALPAKKA_LITE
+        profile_report_scroll_buttons(self);
+    #endif
 }
 
 void Profile__reset(Profile *self) {
@@ -367,6 +469,9 @@ void profile_init() {
     Actions actions_secondary = {0, 0, 0, 0};
     Actions actions_terciary = {GAMEPAD_HOME, PROC_HOME_GAMEPAD, PROC_IGNORE_LED_WARNINGS};
     home = Button_(PIN_HOME, DOUBLE|IMMEDIATE, actions, actions_secondary, actions_terciary);
+    #ifdef DEVICE_ALPAKKA_LITE
+        profile_scroll_buttons_init();
+    #endif
     // Profiles setup.
     for(uint8_t i=0; i<PROFILE_SLOTS; i++) {
         profiles[i] = Profile_();

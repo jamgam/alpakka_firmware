@@ -80,7 +80,7 @@ Pin numbers from 200 to 215 are IO Expander 2, from pin 0 to pin 15.
     #define PIN_LED_LEFT PIN_NONE
     #define PIN_LED_DOWN PIN_NONE
     #define PIN_LED_RIGHT PIN_NONE
-    #define PIN_TOUCH_OUT 6
+    #define PIN_TOUCH_OUT 8
     #define PIN_TOUCH_IN 7
     #define PIN_ROTARY_B PIN_NONE
     #define PIN_ROTARY_A PIN_NONE
@@ -105,17 +105,21 @@ Pin numbers from 200 to 215 are IO Expander 2, from pin 0 to pin 15.
     #define PIN_THUMBSTICK_RY PIN_VIRTUAL
     #define PIN_THUMBSTICK_RX PIN_VIRTUAL
     #define PIN_SELECT_1 PIN_VIRTUAL
-    #define PIN_SELECT_2 PIN_VIRTUAL
+    #define PIN_SELECT_2 15  // Physical microswitch; also driven by passthrough (share/capture).
     #define PIN_DPAD_LEFT PIN_VIRTUAL
-    #define PIN_DPAD_RIGHT PIN_VIRTUAL
-    #define PIN_DPAD_UP PIN_VIRTUAL
+    #define PIN_DPAD_RIGHT 17  // Physical microswitch; also driven by passthrough (dpad right).
+    #define PIN_DPAD_UP 16     // Physical microswitch; also driven by passthrough (dpad up).
     #define PIN_DPAD_DOWN PIN_VIRTUAL
+    // Two extra dedicated microswitches that emit a decelerating scroll-wheel
+    // "flick" (see profile.c). Not passthrough/ctrl-app bound; scroll only.
+    #define PIN_SCROLL_UP 18
+    #define PIN_SCROLL_DOWN 19
     #define PIN_L1 PIN_VIRTUAL
     #define PIN_L2 PIN_VIRTUAL
     #define PIN_L3 PIN_VIRTUAL
     #define PIN_L4 PIN_VIRTUAL
     #define PIN_START_1 PIN_VIRTUAL
-    #define PIN_START_2 PIN_VIRTUAL
+    #define PIN_START_2 14  // Physical microswitch; also driven by passthrough (mode).
     #define PIN_A PIN_VIRTUAL
     #define PIN_B PIN_VIRTUAL
     #define PIN_X PIN_VIRTUAL
