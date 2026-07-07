@@ -15,22 +15,37 @@
 
 auto_init_mutex(passthrough_mutex);
 static passthrough_input_t gamepad;
+static volatile bool core1_started = false;
 static volatile bool host_initialized = false;
+static volatile bool host_failed = false;
 static volatile bool pause_requested = false;
 static volatile bool pause_request_ack = false;
 static uint32_t passthrough_core1_stack[2048 / sizeof(uint32_t)] __attribute__((aligned(8)));
 
 
 void __no_inline_not_in_flash_func(passthrough_pause_start)() {
-    if (!host_initialized) return;
+    if (!core1_started) return;
+    uint32_t timeout = time_us_32() + 2000000;
+    // Core1 executes code from flash all the way through tuh_init and cannot
+    // acknowledge a pause yet: erasing flash during that window crashes it.
+    // Wait for init to finish before the pause handshake (bounded, in case
+    // core1 died for unrelated reasons).
+    while (!host_initialized) {
+        if ((int32_t)(time_us_32() - timeout) > 0) return;
+        tight_loop_contents();
+    }
     pause_requested = true;
     while (!pause_request_ack) {
+        if ((int32_t)(time_us_32() - timeout) > 0) {
+            pause_requested = false;
+            return;
+        }
         tight_loop_contents();
     }
 }
 
 void __no_inline_not_in_flash_func(passthrough_pause_end)() {
-    if (!host_initialized) return;
+    if (!core1_started) return;
     pause_requested = false;
     while (pause_request_ack) {
         tight_loop_contents();
@@ -43,7 +58,7 @@ static void __no_inline_not_in_flash_func(passthrough_pause_loop)() {
     pause_request_ack = true;
     while (pause_requested) {
         uint32_t now = time_us_32();
-        if ((int32_t)(now - next_frame) >= 0) {
+        if (!host_failed && (int32_t)(now - next_frame) >= 0) {
             pio_usb_host_frame_keepalive();
             next_frame += 1000;
         }
@@ -65,20 +80,22 @@ void __no_inline_not_in_flash_func(passthrough_core1)() {
     info("  tuh_init start\n");
     if (!tuh_init(1)) {
         error("  tuh_init failed\n");
-        while (true) tight_loop_contents();
+        host_failed = true;
     }
+    // Set even on failure so core0's pause handshake (flash writes) works.
     host_initialized = true;
-    info("  tuh_init done\n");
+    if (!host_failed) info("  tuh_init done\n");
     while (true) {
         if (pause_requested) {
             passthrough_pause_loop();
             info("PASSTHROUGH: resume\n");
         }
-        tuh_task();
+        if (!host_failed) tuh_task();
     }
 }
 
 void passthrough_start() {
+    core1_started = true;  // Before launch: core1 runs flash code from the very start.
     multicore_launch_core1_with_stack(
         passthrough_core1,
         passthrough_core1_stack,
@@ -87,12 +104,16 @@ void passthrough_start() {
 }
 
 bool passthrough_get_input(passthrough_input_t *output) {
-    if(mutex_try_enter(&passthrough_mutex, NULL)){
-        *output = gamepad;
-        mutex_exit(&passthrough_mutex);
-        return true;
-    }
-    return false;
+    // Block briefly for the mutex instead of skipping on contention. core0 must
+    // re-assert every held button every tick (Button__is_pressed consumes
+    // virtual_press), so a dropped snapshot momentarily releases held buttons
+    // (bumpers/triggers/ADS "letting go"). core1 holds this mutex only for a few
+    // field writes in the report callback, so the wait is a handful of us. This
+    // reads the full, fresh state every tick, so paddles are unaffected.
+    mutex_enter_blocking(&passthrough_mutex);
+    *output = gamepad;
+    mutex_exit(&passthrough_mutex);
+    return true;
 }
 
 static bool passthrough_gyro_engage_pressed(uint8_t engage, passthrough_input_t *input) {
