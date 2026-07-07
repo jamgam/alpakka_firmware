@@ -56,6 +56,17 @@
 
 #define GYRO_USER_OFFSET_FACTOR 1.5
 
+// Default per-chip alignment matrices (row-major, body = M * raw chip axes),
+// encoding the nominal mounting orientation of each device. These fold in the
+// axis swaps and sign flips that were previously hardcoded in the read path.
+#if defined DEVICE_ALPAKKA_V0
+    #define IMU_ALIGN_DEFAULT {0,0,-1,  1,0,0,  0,1,0}
+#elif defined DEVICE_ALPAKKA_LITE
+    #define IMU_ALIGN_DEFAULT {0,0,1,  -1,0,0,  0,1,0}
+#else /* DEVICE_ALPAKKA_V1 */
+    #define IMU_ALIGN_DEFAULT {0,0,-1,  -1,0,0,  0,-1,0}
+#endif
+
 void imu_init();
 void imu_power_off();
 Vector imu_read_gyro();

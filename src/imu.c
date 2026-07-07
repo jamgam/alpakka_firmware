@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <pico/stdlib.h>
 #include "imu.h"
@@ -15,6 +16,8 @@
 
 uint8_t IMU0 = 0;
 uint8_t IMU1 = 0;
+float align_gyro_0[9] = IMU_ALIGN_DEFAULT;
+float align_gyro_1[9] = IMU_ALIGN_DEFAULT;
 double offset_gyro_0_x;
 double offset_gyro_0_y;
 double offset_gyro_0_z;
@@ -95,40 +98,32 @@ void imu_power_off() {
     imu_power_off_single(IMU1);
 }
 
+// Map raw gyro chip axes to calibrated body axes: apply the per-chip
+// alignment matrix, then subtract the (body-space) bias offsets.
 Vector imu_gyro_vector(uint8_t cs, double x, double y, double z) {
+    const float *m = (cs==PIN_SPI_CS0) ? align_gyro_0 : align_gyro_1;
     double offset_x = (cs==PIN_SPI_CS0) ? offset_gyro_0_x : offset_gyro_1_x;
     double offset_y = (cs==PIN_SPI_CS0) ? offset_gyro_0_y : offset_gyro_1_y;
     double offset_z = (cs==PIN_SPI_CS0) ? offset_gyro_0_z : offset_gyro_1_z;
-    #if defined DEVICE_ALPAKKA_V0
-        return (Vector){
-            x - offset_x,
-            y - offset_y,
-            z - offset_z,
-        };
-    #elif defined DEVICE_ALPAKKA_LITE
-        return (Vector){
-            -x - offset_x,
-            -y - offset_y,
-            z - offset_z,
-        };
-    #else /* DEVICE_ALPAKKA_V1 */
-        return (Vector){
-            x - offset_x,
-            -y - offset_y,
-            -z - offset_z,
-        };
-    #endif
+    return (Vector){
+        (m[0]*x + m[1]*y + m[2]*z) - offset_x,
+        (m[3]*x + m[4]*y + m[5]*z) - offset_y,
+        (m[6]*x + m[7]*y + m[8]*z) - offset_z,
+    };
 }
 
 Vector imu_read_gyro_bits(uint8_t cs) {
     uint8_t buf[6];
     bus_spi_read(cs, IMU_READ | IMU_OUTX_L_G, buf, 6);
-    int16_t y =  (((int16_t)buf[1] << 8) | (int16_t)buf[0]);
-    int16_t z =  (((int16_t)buf[3] << 8) | (int16_t)buf[2]);
-    int16_t x = -(((int16_t)buf[5] << 8) | (int16_t)buf[4]);
+    int16_t x = (((int16_t)buf[1] << 8) | (int16_t)buf[0]);
+    int16_t y = (((int16_t)buf[3] << 8) | (int16_t)buf[2]);
+    int16_t z = (((int16_t)buf[5] << 8) | (int16_t)buf[4]);
     return imu_gyro_vector(cs, x, y, z);
 }
 
+// NOTE: The accel keeps the historical hardcoded axis mapping for now; it only
+// feeds the slow gravity correction, where residual misalignment is harmless.
+// Unify with the per-chip alignment matrices when calibration estimates them.
 Vector imu_read_accel_bits(uint8_t cs) {
     uint8_t buf[6];
     bus_spi_read(cs, IMU_READ | IMU_OUTX_L_XL, buf, 6);
@@ -184,9 +179,9 @@ Vector imu_read_gyro_fifo(uint8_t cs) {
     for(uint16_t i=0; i<count; i++) {
         uint8_t *record = &buf[i * 7];
         if ((record[0] >> 3) != IMU_FIFO_TAG_GYRO) continue;
-        y +=  (int16_t)(((int16_t)record[2] << 8) | (int16_t)record[1]);
-        z +=  (int16_t)(((int16_t)record[4] << 8) | (int16_t)record[3]);
-        x += -(int16_t)(((int16_t)record[6] << 8) | (int16_t)record[5]);
+        x += (int16_t)(((int16_t)record[2] << 8) | (int16_t)record[1]);
+        y += (int16_t)(((int16_t)record[4] << 8) | (int16_t)record[3]);
+        z += (int16_t)(((int16_t)record[6] << 8) | (int16_t)record[5]);
         valid++;
     }
     if (valid == 0) return imu_read_gyro_bits(cs);
@@ -277,6 +272,8 @@ void imu_calibrate_single(uint8_t cs, bool mode, double* x, double* y, double* z
 
 void imu_load_calibration() {
     Config *config = config_read();
+    memcpy(align_gyro_0, config->align_gyro_0, sizeof(align_gyro_0));
+    memcpy(align_gyro_1, config->align_gyro_1, sizeof(align_gyro_1));
     offset_gyro_0_x = config->offset_gyro_0_x - (config->offset_gyro_user_x * GYRO_USER_OFFSET_FACTOR);
     offset_gyro_0_y = config->offset_gyro_0_y - (config->offset_gyro_user_y * GYRO_USER_OFFSET_FACTOR);
     offset_gyro_0_z = config->offset_gyro_0_z - (config->offset_gyro_user_z * GYRO_USER_OFFSET_FACTOR);

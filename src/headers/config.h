@@ -19,7 +19,7 @@
 #define NVM_PROFILE_SIZE 4096
 #define NVM_PROFILE_SLOTS 14
 
-#define NVM_CONFIG_VERSION        ((MAJOR * 1) + (MINOR * 1) + (PATCH * 0))
+#define NVM_CONFIG_VERSION        ((MAJOR * 1) + (MINOR * 1) + (PATCH * 1))
 #define NVM_HOME_PROFILE_VERSION  ((MAJOR * 1) + (MINOR * 1) + (PATCH * 0))
 #define NVM_PROFILE_VERSION       ((MAJOR * 1) + (MINOR * 0) + (PATCH * 0))
 
@@ -106,6 +106,12 @@ typedef struct __packed _Config {
     double offset_accel_1_x;
     double offset_accel_1_y;
     double offset_accel_1_z;
+    // Per-chip alignment: row-major 3x3 matrices mapping raw gyro chip axes
+    // to body axes. Defaults encode the nominal mounting; calibration can
+    // overwrite them with measured values (absorbing mount misalignment,
+    // internal cross-axis coupling, and scale error).
+    float align_gyro_0[9];
+    float align_gyro_1[9];
     int8_t offset_gyro_user_x;
     int8_t offset_gyro_user_y;
     int8_t offset_gyro_user_z;
@@ -126,6 +132,7 @@ void config_delete();
 
 void config_set_thumbstick_offset(float lx, float ly, float rx, float ry);
 void config_set_gyro_offset(double ax, double ay, double az, double bx, double by, double bz);
+void config_set_gyro_align(uint8_t index, const float matrix[9]);
 void config_set_accel_offset(double ax, double ay, double az, double bx, double by, double bz);
 uint8_t config_get_protocol();
 void config_tune_set_mode(uint8_t mode);

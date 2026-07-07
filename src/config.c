@@ -19,6 +19,13 @@
 #include "logging.h"
 #include "power.h"
 
+// The NVM read/write paths transfer exactly NVM_CONFIG_SIZE bytes, so the
+// meaningful payload (everything before the padding) must fit within it.
+_Static_assert(
+    sizeof(Config) - 256 <= NVM_CONFIG_SIZE,
+    "Config payload does not fit in NVM_CONFIG_SIZE"
+);
+
 // Config values.
 Config config_cache;
 bool config_cache_synced = true;
@@ -129,6 +136,8 @@ void config_write_init() {
     config_cache = (Config){
         .header = NVM_CONTROL_BYTE,
         .config_version = NVM_CONFIG_VERSION,
+        .align_gyro_0 = IMU_ALIGN_DEFAULT,
+        .align_gyro_1 = IMU_ALIGN_DEFAULT,
         .profile = 1,
         .protocol = 0,
         .sens_mouse = 0,
@@ -272,6 +281,12 @@ void config_set_gyro_offset(double ax, double ay, double az, double bx, double b
     config_cache.offset_gyro_1_x = bx,
     config_cache.offset_gyro_1_y = by,
     config_cache.offset_gyro_1_z = bz,
+    config_cache_synced = false;
+}
+
+void config_set_gyro_align(uint8_t index, const float matrix[9]) {
+    if (index) memcpy(config_cache.align_gyro_1, matrix, sizeof(config_cache.align_gyro_1));
+    else memcpy(config_cache.align_gyro_0, matrix, sizeof(config_cache.align_gyro_0));
     config_cache_synced = false;
 }
 
