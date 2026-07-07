@@ -112,44 +112,55 @@ Vector imu_gyro_vector(uint8_t cs, double x, double y, double z) {
     };
 }
 
-Vector imu_read_gyro_bits(uint8_t cs) {
+// Raw chip-frame readings (no alignment, no offsets), used by calibration.
+Vector imu_read_gyro_raw(uint8_t cs) {
     uint8_t buf[6];
     bus_spi_read(cs, IMU_READ | IMU_OUTX_L_G, buf, 6);
     int16_t x = (((int16_t)buf[1] << 8) | (int16_t)buf[0]);
     int16_t y = (((int16_t)buf[3] << 8) | (int16_t)buf[2]);
     int16_t z = (((int16_t)buf[5] << 8) | (int16_t)buf[4]);
-    return imu_gyro_vector(cs, x, y, z);
+    return (Vector){x, y, z};
+}
+
+Vector imu_read_accel_raw(uint8_t cs) {
+    uint8_t buf[6];
+    bus_spi_read(cs, IMU_READ | IMU_OUTX_L_XL, buf, 6);
+    int16_t x = (((int16_t)buf[1] << 8) | (int16_t)buf[0]);
+    int16_t y = (((int16_t)buf[3] << 8) | (int16_t)buf[2]);
+    int16_t z = (((int16_t)buf[5] << 8) | (int16_t)buf[4]);
+    return (Vector){x, y, z};
+}
+
+Vector imu_read_gyro_bits(uint8_t cs) {
+    Vector raw = imu_read_gyro_raw(cs);
+    return imu_gyro_vector(cs, raw.x, raw.y, raw.z);
 }
 
 // NOTE: The accel keeps the historical hardcoded axis mapping for now; it only
 // feeds the slow gravity correction, where residual misalignment is harmless.
 // Unify with the per-chip alignment matrices when calibration estimates them.
 Vector imu_read_accel_bits(uint8_t cs) {
-    uint8_t buf[6];
-    bus_spi_read(cs, IMU_READ | IMU_OUTX_L_XL, buf, 6);
-    int16_t x = (((int16_t)buf[1] << 8) | (int16_t)buf[0]);
-    int16_t y = (((int16_t)buf[3] << 8) | (int16_t)buf[2]);
-    int16_t z = (((int16_t)buf[5] << 8) | (int16_t)buf[4]);
+    Vector raw = imu_read_accel_raw(cs);
     double offset_x = (cs==PIN_SPI_CS0) ? offset_accel_0_x : offset_accel_1_x;
     double offset_y = (cs==PIN_SPI_CS0) ? offset_accel_0_y : offset_accel_1_y;
     double offset_z = (cs==PIN_SPI_CS0) ? offset_accel_0_z : offset_accel_1_z;
     #if defined DEVICE_ALPAKKA_V0
         return (Vector){
-            (double)x - offset_x,
-            (double)y - offset_y,
-            (double)z - offset_z,
+            raw.x - offset_x,
+            raw.y - offset_y,
+            raw.z - offset_z,
         };
     #elif defined DEVICE_ALPAKKA_LITE
         return (Vector){
-            -(double)x - offset_x,
-            (double)y - offset_y,
-            -(double)z - offset_z,
+            -raw.x - offset_x,
+            raw.y - offset_y,
+            -raw.z - offset_z,
         };
     #else /* DEVICE_ALPAKKA_V1 */
         return (Vector){
-            -(double)x - offset_x,
-            -(double)y - offset_y,
-            (double)z - offset_z,
+            -raw.x - offset_x,
+            -raw.y - offset_y,
+            raw.z - offset_z,
         };
     #endif
 }
@@ -270,6 +281,215 @@ void imu_calibrate_single(uint8_t cs, bool mode, double* x, double* y, double* z
     info("\nIMU: cs=%i %s calibrated x=%.02f y=%.02f z=%.02f\n", cs, mode_str, *x, *y, *z);
 }
 
+// Average of raw chip-frame readings (used by calibration).
+Vector imu_calibrate_raw_mean(uint8_t cs, bool accel_mode, uint32_t nsamples) {
+    info("IMU: cs=%i measuring %s rest average...\n", cs, accel_mode ? "accel" : "gyro");
+    double sum_x = 0;
+    double sum_y = 0;
+    double sum_z = 0;
+    info("| 0%%%*s100%% |\n", CFG_CALIBRATION_PROGRESS_BAR - 10, "");
+    for(uint32_t i=1; i<=nsamples; i++) {
+        Vector sample = accel_mode ? imu_read_accel_raw(cs) : imu_read_gyro_raw(cs);
+        sum_x += sample.x;
+        sum_y += sample.y;
+        sum_z += sample.z;
+        if (!(i % (nsamples / CFG_CALIBRATION_PROGRESS_BAR))) info("=");
+    }
+    info("\n");
+    return (Vector){sum_x/nsamples, sum_y/nsamples, sum_z/nsamples};
+}
+
+// Row-major 3x3 double matrix helpers (calibration math).
+static Vector mat3_apply(const double m[9], Vector v) {
+    return (Vector){
+        m[0]*v.x + m[1]*v.y + m[2]*v.z,
+        m[3]*v.x + m[4]*v.y + m[5]*v.z,
+        m[6]*v.x + m[7]*v.y + m[8]*v.z,
+    };
+}
+
+#ifdef DEVICE_ALPAKKA_LITE
+static void mat3_multiply(const double a[9], const double b[9], double out[9]) {
+    for(uint8_t r=0; r<3; r++) {
+        for(uint8_t c=0; c<3; c++) {
+            out[r*3+c] = a[r*3+0]*b[c] + a[r*3+1]*b[3+c] + a[r*3+2]*b[6+c];
+        }
+    }
+}
+
+static double mat3_det(const double m[9]) {
+    return (
+        m[0] * (m[4]*m[8] - m[5]*m[7]) -
+        m[1] * (m[3]*m[8] - m[5]*m[6]) +
+        m[2] * (m[3]*m[7] - m[4]*m[6])
+    );
+}
+
+static bool mat3_invert(const double m[9], double out[9]) {
+    double det = mat3_det(m);
+    if (fabs(det) < 1e-20) return false;
+    double inv_det = 1.0 / det;
+    out[0] =  (m[4]*m[8] - m[5]*m[7]) * inv_det;
+    out[1] = -(m[1]*m[8] - m[2]*m[7]) * inv_det;
+    out[2] =  (m[1]*m[5] - m[2]*m[4]) * inv_det;
+    out[3] = -(m[3]*m[8] - m[5]*m[6]) * inv_det;
+    out[4] =  (m[0]*m[8] - m[2]*m[6]) * inv_det;
+    out[5] = -(m[0]*m[5] - m[2]*m[3]) * inv_det;
+    out[6] =  (m[3]*m[7] - m[4]*m[6]) * inv_det;
+    out[7] = -(m[0]*m[7] - m[1]*m[6]) * inv_det;
+    out[8] =  (m[0]*m[4] - m[1]*m[3]) * inv_det;
+    return true;
+}
+
+// Replace a matrix with its nearest rotation matrix (polar decomposition by
+// Newton iteration), removing scale and shear.
+static bool mat3_to_rotation(double m[9]) {
+    if (mat3_det(m) <= 0) return false;
+    for(uint8_t i=0; i<8; i++) {
+        double inv[9];
+        if (!mat3_invert(m, inv)) return false;
+        for(uint8_t r=0; r<3; r++) {
+            for(uint8_t c=0; c<3; c++) {
+                m[r*3+c] = (m[r*3+c] + inv[c*3+r]) / 2;
+            }
+        }
+    }
+    return true;
+}
+
+#define CAL_ALIGN_CLIP 30000  // Reject sample pairs with any axis near gyro full scale.
+#define CAL_ALIGN_MIN_SAMPLES 8000  // Valid sample pairs required.
+#define CAL_ALIGN_MIN_RMS 1000  // Required excitation per chip-0 axis (~15 dps).
+#define CAL_ALIGN_TIMEOUT_US 60000000  // One minute.
+#define CAL_ALIGN_MAX_TILT_COS 0.9063  // Max 25 degrees between measured and nominal vertical.
+#define CAL_ALIGN_MAX_RELATIVE_TRACE (1 + 2 * 0.8660)  // Max 30 degrees between the two chips.
+
+// Estimate per-chip alignment matrices (chip frame -> body frame):
+// - The user waves the controller; a least-squares fit over simultaneous
+//   samples gives the rotation between the two chips (sub-degree accuracy).
+// - Gravity measured at rest (up_0, chip frame) is rotated onto the nearest
+//   nominal body axis, removing mount tilt while preserving the axis
+//   conventions encoded in the nominal (default) matrix.
+static bool imu_calibrate_alignment(Vector bias_0, Vector bias_1, Vector up_0, double m0[9], double m1[9]) {
+    info("CALIBRATION: Alignment: wave the controller in slow wide figure-eights\n");
+    double sxx[9] = {0,};
+    double syx[9] = {0,};
+    uint32_t nvalid = 0;
+    uint32_t nclipped = 0;
+    uint32_t start = time_us_32();
+    uint32_t last_report = start;
+    while(true) {
+        uint32_t now = time_us_32();
+        if ((now - start) > CAL_ALIGN_TIMEOUT_US) {
+            warn("IMU: alignment sampling timed out\n");
+            return false;
+        }
+        Vector raw_0 = imu_read_gyro_raw(PIN_SPI_CS0);
+        Vector raw_1 = imu_read_gyro_raw(PIN_SPI_CS1);
+        if (
+            fabs(raw_0.x) > CAL_ALIGN_CLIP || fabs(raw_0.y) > CAL_ALIGN_CLIP || fabs(raw_0.z) > CAL_ALIGN_CLIP ||
+            fabs(raw_1.x) > CAL_ALIGN_CLIP || fabs(raw_1.y) > CAL_ALIGN_CLIP || fabs(raw_1.z) > CAL_ALIGN_CLIP
+        ) {
+            nclipped++;
+        } else {
+            double xs[3] = {raw_0.x - bias_0.x, raw_0.y - bias_0.y, raw_0.z - bias_0.z};
+            double ys[3] = {raw_1.x - bias_1.x, raw_1.y - bias_1.y, raw_1.z - bias_1.z};
+            for(uint8_t r=0; r<3; r++) {
+                for(uint8_t c=0; c<3; c++) {
+                    sxx[r*3+c] += xs[r] * xs[c];
+                    syx[r*3+c] += ys[r] * xs[c];
+                }
+            }
+            nvalid++;
+        }
+        // Report progress and check completion once per second.
+        if ((now - last_report) > 1000000) {
+            last_report = now;
+            uint32_t n = nvalid ? nvalid : 1;
+            double rms_x = sqrt(sxx[0] / n);
+            double rms_y = sqrt(sxx[4] / n);
+            double rms_z = sqrt(sxx[8] / n);
+            double px = rms_x / CAL_ALIGN_MIN_RMS * 100;
+            double py = rms_y / CAL_ALIGN_MIN_RMS * 100;
+            double pz = rms_z / CAL_ALIGN_MIN_RMS * 100;
+            if (px > 100) px = 100;
+            if (py > 100) py = 100;
+            if (pz > 100) pz = 100;
+            info("  motion x=%.0f%% y=%.0f%% z=%.0f%% (too fast: %lu%%)\n",
+                px, py, pz,
+                (unsigned long)(nclipped * 100 / (nvalid + nclipped + 1))
+            );
+            if (
+                nvalid >= CAL_ALIGN_MIN_SAMPLES &&
+                px >= 100 && py >= 100 && pz >= 100
+            ) break;
+        }
+        sleep_us(500);
+    }
+    // Relative rotation chip0 -> chip1: least squares fit, then nearest
+    // rotation (drops the 500/125 dps range ratio and noise).
+    double sxx_inv[9];
+    if (!mat3_invert(sxx, sxx_inv)) return false;
+    double relative[9];
+    mat3_multiply(syx, sxx_inv, relative);
+    if (!mat3_to_rotation(relative)) return false;
+    double trace = relative[0] + relative[4] + relative[8];
+    if (trace < CAL_ALIGN_MAX_RELATIVE_TRACE) {
+        warn("IMU: alignment relative rotation out of range\n");
+        return false;
+    }
+    // Tilt correction for chip 0: rotate the measured vertical onto the
+    // nearest nominal body axis.
+    double m_nom[9] = IMU_ALIGN_DEFAULT;
+    Vector w = vector_normalize(mat3_apply(m_nom, up_0));
+    double wv[3] = {w.x, w.y, w.z};
+    uint8_t major = 0;
+    if (fabs(wv[1]) > fabs(wv[major])) major = 1;
+    if (fabs(wv[2]) > fabs(wv[major])) major = 2;
+    double cos_tilt = fabs(wv[major]);
+    if (cos_tilt < CAL_ALIGN_MAX_TILT_COS) {
+        warn("IMU: alignment tilt out of range\n");
+        return false;
+    }
+    Vector e = {0, 0, 0};
+    if (major == 0) e.x = wv[0] > 0 ? 1 : -1;
+    if (major == 1) e.y = wv[1] > 0 ? 1 : -1;
+    if (major == 2) e.z = wv[2] > 0 ? 1 : -1;
+    Vector axis = vector_cross_product(w, e);
+    double sin_tilt = vector_lenght(axis);
+    double rcorr[9] = {1,0,0, 0,1,0, 0,0,1};
+    if (sin_tilt > 1e-9) {
+        double kx = axis.x / sin_tilt;
+        double ky = axis.y / sin_tilt;
+        double kz = axis.z / sin_tilt;
+        double c = cos_tilt;
+        double s = sin_tilt;
+        double t = 1 - c;
+        rcorr[0] = c + t*kx*kx;    rcorr[1] = t*kx*ky - s*kz; rcorr[2] = t*kx*kz + s*ky;
+        rcorr[3] = t*ky*kx + s*kz; rcorr[4] = c + t*ky*ky;    rcorr[5] = t*ky*kz - s*kx;
+        rcorr[6] = t*kz*kx - s*ky; rcorr[7] = t*kz*ky + s*kx; rcorr[8] = c + t*kz*kz;
+    }
+    mat3_multiply(rcorr, m_nom, m0);
+    // Chip 1 alignment: chip 0 alignment composed with the transposed
+    // (inverted) relative rotation.
+    double relative_t[9] = {
+        relative[0], relative[3], relative[6],
+        relative[1], relative[4], relative[7],
+        relative[2], relative[5], relative[8],
+    };
+    mat3_multiply(m0, relative_t, m1);
+    info("IMU: alignment tilt=%.2fdeg relative=%.2fdeg\n",
+        degrees(acos(cos_tilt)),
+        degrees(acos((trace - 1) / 2))
+    );
+    info("IMU: align cs0 [%.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f]\n",
+        m0[0], m0[1], m0[2], m0[3], m0[4], m0[5], m0[6], m0[7], m0[8]);
+    info("IMU: align cs1 [%.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f]\n",
+        m1[0], m1[1], m1[2], m1[3], m1[4], m1[5], m1[6], m1[7], m1[8]);
+    return true;
+}
+#endif
+
 void imu_load_calibration() {
     Config *config = config_read();
     memcpy(align_gyro_0, config->align_gyro_0, sizeof(align_gyro_0));
@@ -306,17 +526,58 @@ void imu_reset_calibration() {
 void imu_calibrate() {
     config_set_gyro_user_offset(0, 0, 0);
     imu_reset_calibration();
-    imu_calibrate_single(PIN_SPI_CS0, 0, &offset_gyro_0_x, &offset_gyro_0_y, &offset_gyro_0_z);
-    imu_calibrate_single(PIN_SPI_CS1, 0, &offset_gyro_1_x, &offset_gyro_1_y, &offset_gyro_1_z);
+    // Gyro bias in chip frame (also feeds the alignment fit).
+    uint32_t nsamples = CFG_CALIBRATION_SAMPLES_GYRO;
+    if (config_read()->long_calibration) {
+        nsamples *= CFG_CALIBRATION_LONG_FACTOR;
+    }
+    Vector bias_0 = imu_calibrate_raw_mean(PIN_SPI_CS0, false, nsamples);
+    Vector bias_1 = imu_calibrate_raw_mean(PIN_SPI_CS1, false, nsamples);
+    #ifdef DEVICE_ALPAKKA_LITE
+        // Gravity direction in chip frame (pose reference for alignment).
+        Vector up_0 = vector_normalize(
+            imu_calibrate_raw_mean(PIN_SPI_CS0, true, CFG_CALIBRATION_SAMPLES_ACCEL / 4)
+        );
+        double m0[9];
+        double m1[9];
+        if (imu_calibrate_alignment(bias_0, bias_1, up_0, m0, m1)) {
+            float f0[9];
+            float f1[9];
+            for(uint8_t i=0; i<9; i++) {
+                f0[i] = m0[i];
+                f1[i] = m1[i];
+            }
+            config_set_gyro_align(0, f0);
+            config_set_gyro_align(1, f1);
+        } else {
+            warn("IMU: alignment not updated, keeping stored matrices\n");
+        }
+    #endif
+    // Convert the chip-frame bias into body-frame offsets using the
+    // (possibly just updated) alignment matrices. Only the matrices are
+    // refreshed here: offsets must stay zeroed until re-measured.
+    Config *config = config_read();
+    memcpy(align_gyro_0, config->align_gyro_0, sizeof(align_gyro_0));
+    memcpy(align_gyro_1, config->align_gyro_1, sizeof(align_gyro_1));
+    double a0[9];
+    double a1[9];
+    for(uint8_t i=0; i<9; i++) {
+        a0[i] = align_gyro_0[i];
+        a1[i] = align_gyro_1[i];
+    }
+    Vector offset_0 = mat3_apply(a0, bias_0);
+    Vector offset_1 = mat3_apply(a1, bias_1);
+    info("IMU: cs=%i gyro calibrated x=%.02f y=%.02f z=%.02f\n", PIN_SPI_CS0, offset_0.x, offset_0.y, offset_0.z);
+    info("IMU: cs=%i gyro calibrated x=%.02f y=%.02f z=%.02f\n", PIN_SPI_CS1, offset_1.x, offset_1.y, offset_1.z);
     imu_calibrate_single(PIN_SPI_CS0, 1, &offset_accel_0_x, &offset_accel_0_y, &offset_accel_0_z);
     imu_calibrate_single(PIN_SPI_CS1, 1, &offset_accel_1_x, &offset_accel_1_y, &offset_accel_1_z);
     config_set_gyro_offset(
-        offset_gyro_0_x,
-        offset_gyro_0_y,
-        offset_gyro_0_z,
-        offset_gyro_1_x,
-        offset_gyro_1_y,
-        offset_gyro_1_z
+        offset_0.x,
+        offset_0.y,
+        offset_0.z,
+        offset_1.x,
+        offset_1.y,
+        offset_1.z
     );
     config_set_accel_offset(
         offset_accel_0_x,
