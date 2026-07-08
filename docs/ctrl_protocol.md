@@ -67,6 +67,13 @@ Procedure index as defined in [hid.h](/src/headers/hid.h).
 | TOUCH_INVERT_POLARITY     | 8
 | GYRO_USER_OFFSET          | 9
 | THUMBSTICK_SMOOTH_SAMPLES | 10
+| GYRO_ACCEL_CURVE          | 11
+
+`GYRO_ACCEL_CURVE` payload: preset byte is the mode (0 = off, 1 = linear ramp),
+followed by 4 values: slow multiplier &times;10, fast multiplier &times;10,
+slow threshold in dps&divide;4, fast threshold in dps&divide;4. The sensitivity
+multiplier is interpolated between slow and fast as the angular speed moves
+between the two thresholds, and stacks on top of `SENS_MOUSE`.
 
 ### Section index
 | Key              | Index |

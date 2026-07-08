@@ -49,6 +49,7 @@ typedef enum Ctrl_cfg_type_enum {
     TOUCH_INVERT_POLARITY,
     GYRO_USER_OFFSET,
     THUMBSTICK_SMOOTH_SAMPLES,
+    GYRO_ACCEL_CURVE,
 } Ctrl_cfg_type;
 
 typedef enum CtrlSectionType_enum {
