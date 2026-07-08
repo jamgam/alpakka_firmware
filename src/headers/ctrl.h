@@ -261,4 +261,4 @@ Ctrl ctrl_status_share();
 Ctrl ctrl_config_share(uint8_t index);
 Ctrl ctrl_section_share(uint8_t profile_index, uint8_t section_index);
 
-void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[5]);
+void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[6]);

@@ -21,7 +21,7 @@ experimenting with custom configuration features over WebUSB. It exposes:
 
 All sliders have a paired number field for exact values; typed values may
 exceed the slider range up to the wire-format limits (25.5x multipliers,
-1020 dps thresholds).
+655.35 dps thresholds with 0.01 dps resolution).
 
 No build step, no dependencies: everything is in `index.html`.
 
@@ -77,8 +77,9 @@ Firmware side (all in this branch):
 - Applied in `gyro_accel_curve()` (`src/gyro.c`), called from
   `Gyro__report_incremental()`: the multiplier is interpolated from the raw
   angular speed magnitude and stacks with the sensitivity preset.
-- Wire format: mode (0=off, 1=linear ramp), then slow multiplier ×10, fast
-  multiplier ×10, slow threshold dps÷4, fast threshold dps÷4 (all one byte).
+- Wire format: mode (0=off, 1=linear ramp), then slow multiplier ×10 and fast
+  multiplier ×10 (one byte each), then slow and fast thresholds as uint16
+  little-endian in dps ×100 (0.01 dps resolution, max 655.35 dps).
   Thresholds are converted to raw gyro units with 32768 raw = 500 dps (IMU0
   full scale, see `imu_init()`).
 

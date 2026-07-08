@@ -53,7 +53,7 @@ Ctrl ctrl_status_share() {
     return ctrl;
 }
 
-void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[5]) {
+void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[6]) {
     if (key == PROTOCOL) config_set_protocol(preset);
     else if (key == SENS_TOUCH) {
         config_set_touch_sens_values(values);
@@ -158,11 +158,11 @@ Ctrl ctrl_config_share(uint8_t index) {
         ctrl.payload[1] = config->thumbstick_smooth_samples;
     }
     else if (index == GYRO_ACCEL_CURVE) {
+        ctrl.len = 8;
         ctrl.payload[1] = config_get_gyro_accel_mode();
-        ctrl.payload[2] = config_get_gyro_accel_value(0);
-        ctrl.payload[3] = config_get_gyro_accel_value(1);
-        ctrl.payload[4] = config_get_gyro_accel_value(2);
-        ctrl.payload[5] = config_get_gyro_accel_value(3);
+        for (uint8_t i = 0; i < 6; i++) {
+            ctrl.payload[2 + i] = config_get_gyro_accel_value(i);
+        }
     }
     return ctrl;
 }
