@@ -38,8 +38,11 @@ void gyro_update_sensitivity() {
     accel_curve_enabled = config_get_gyro_accel_mode() > 0;
     accel_curve_slow = config_get_gyro_accel_value(0) / 10.0;
     accel_curve_fast = config_get_gyro_accel_value(1) / 10.0;
-    accel_curve_threshold_slow = config_get_gyro_accel_value(2) * 4 * GYRO_RAW_PER_DPS;
-    accel_curve_threshold_fast = config_get_gyro_accel_value(3) * 4 * GYRO_RAW_PER_DPS;
+    // Thresholds are uint16 little-endian, dps x100.
+    uint16_t tslow = config_get_gyro_accel_value(2) | (config_get_gyro_accel_value(3) << 8);
+    uint16_t tfast = config_get_gyro_accel_value(4) | (config_get_gyro_accel_value(5) << 8);
+    accel_curve_threshold_slow = (tslow / 100.0) * GYRO_RAW_PER_DPS;
+    accel_curve_threshold_fast = (tfast / 100.0) * GYRO_RAW_PER_DPS;
 }
 
 // Sensitivity multiplier interpolated from the current angular speed (in raw

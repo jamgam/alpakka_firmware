@@ -151,16 +151,16 @@
         </div>
         <div class="row">
             <label for="accel-tslow">Slow threshold</label>
-            <input type="range" id="accel-tslow" min="0" max="500" step="4" value="0">
-            <input type="number" class="num" id="accel-tslow-num" min="0" max="1020"
-                   step="4" value="0">
+            <input type="range" id="accel-tslow" min="0" max="500" step="1" value="0">
+            <input type="number" class="num" id="accel-tslow-num" min="0" max="655.35"
+                   step="0.01" value="0">
             <span class="unit">&deg;/s</span>
         </div>
         <div class="row">
             <label for="accel-tfast">Fast threshold</label>
-            <input type="range" id="accel-tfast" min="0" max="500" step="4" value="300">
-            <input type="number" class="num" id="accel-tfast-num" min="0" max="1020"
-                   step="4" value="300">
+            <input type="range" id="accel-tfast" min="0" max="500" step="1" value="300">
+            <input type="number" class="num" id="accel-tfast-num" min="0" max="655.35"
+                   step="0.01" value="300">
             <span class="unit">&deg;/s</span>
         </div>
         <svg id="curve" viewBox="0 0 340 150" width="100%" aria-label="Sensitivity multiplier versus angular speed">
@@ -307,11 +307,12 @@ function refreshUi() {
 }
 
 // Clamp and quantize a typed/slid value; fall back when input is not a number.
+// The final rounding kills float noise from the quantization division.
 function sanitize(raw, min, max, quant, fallback) {
     let value = Number(raw);
     if (!isFinite(value)) return fallback;
     value = Math.min(Math.max(value, min), max);
-    return Math.round(value / quant) * quant;
+    return Number((Math.round(value / quant) * quant).toFixed(2));
 }
 
 // Send active preset + all three preset values (scaled x10, one byte each).
@@ -342,8 +343,9 @@ function handleMessage(bytes) {
         accel.enabled = payload[1] > 0;
         accel.slow = payload[2] / 10;
         accel.fast = payload[3] / 10;
-        accel.tSlow = payload[4] * 4;
-        accel.tFast = payload[5] * 4;
+        // Thresholds are uint16 little-endian, dps x100.
+        accel.tSlow = (payload[4] | (payload[5] << 8)) / 100;
+        accel.tFast = (payload[6] | (payload[7] << 8)) / 100;
         refreshAccelUi();
         log("< CONFIG_SHARE gyro_accel " + describeAccel(), "rx");
     } else if (type === MSG.GYRO_STREAM) {
@@ -567,7 +569,8 @@ let accel = {enabled: false, slow: 1.0, fast: 2.0, tSlow: 0, tFast: 300};
 function describeAccel() {
     return "mode=" + (accel.enabled ? 1 : 0) +
            " slow=" + accel.slow.toFixed(1) + "x fast=" + accel.fast.toFixed(1) +
-           "x thresholds=" + accel.tSlow + "," + accel.tFast + "dps";
+           "x thresholds=" + accel.tSlow.toFixed(2) + "," +
+           accel.tFast.toFixed(2) + "dps";
 }
 
 // Multiplier at a given angular speed, mirroring gyro_accel_curve() in gyro.c.
@@ -619,16 +622,18 @@ function refreshAccelUi() {
     $("accel-tfast").value = accel.tFast;
     $("accel-slow-num").value = accel.slow.toFixed(1);
     $("accel-fast-num").value = accel.fast.toFixed(1);
-    $("accel-tslow-num").value = accel.tSlow;
-    $("accel-tfast-num").value = accel.tFast;
+    $("accel-tslow-num").value = accel.tSlow.toFixed(2);
+    $("accel-tfast-num").value = accel.tFast.toFixed(2);
     drawCurve();
     drawTimeSeries();  // Keep threshold reference lines in sync.
 }
 
 function sendAccel() {
+    const tSlow = Math.round(accel.tSlow * 100);
+    const tFast = Math.round(accel.tFast * 100);
     const payload = [CFG_GYRO_ACCEL_CURVE, accel.enabled ? 1 : 0,
                      Math.round(accel.slow * 10), Math.round(accel.fast * 10),
-                     Math.round(accel.tSlow / 4), Math.round(accel.tFast / 4), 0];
+                     tSlow & 0xFF, tSlow >> 8, tFast & 0xFF, tFast >> 8];
     send(MSG.CONFIG_SET, payload, "CONFIG_SET gyro_accel " + describeAccel());
 }
 
@@ -641,12 +646,12 @@ function setAccelField(field, raw, min, max, quant) {
     accelTimer = setTimeout(sendAccel, 60);
 }
 // Sliders update live while dragging, number fields on commit (enter/blur).
-// Multipliers: 0.1-25.5 in 0.1 steps; thresholds: 0-1020 dps in steps of 4
+// Multipliers: 0.1-25.5 in 0.1 steps; thresholds: 0-655.35 dps in 0.01 steps
 // (the wire format ranges).
 [["accel-slow", "slow", 0.1, 25.5, 0.1],
  ["accel-fast", "fast", 0.1, 25.5, 0.1],
- ["accel-tslow", "tSlow", 0, 1020, 4],
- ["accel-tfast", "tFast", 0, 1020, 4]].forEach(([id, field, min, max, quant]) => {
+ ["accel-tslow", "tSlow", 0, 655.35, 0.01],
+ ["accel-tfast", "tFast", 0, 655.35, 0.01]].forEach(([id, field, min, max, quant]) => {
     $(id).addEventListener("input",
         () => setAccelField(field, $(id).value, min, max, quant));
     $(id + "-num").addEventListener("change",

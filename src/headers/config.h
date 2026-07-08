@@ -124,7 +124,9 @@ typedef struct __packed _Config {
     // Gyro acceleration curve. Zero mode (as read from configs saved before
     // the field existed, when these bytes were padding) means disabled.
     uint8_t gyro_accel_mode;  // 0=off, 1=linear ramp.
-    uint8_t gyro_accel_values[4];  // Slow/fast multiplier x10, slow/fast threshold in dps/4.
+    // Slow/fast multiplier x10 (1 byte each), then slow/fast threshold as
+    // uint16 little-endian in dps x100 (0.01 dps resolution, max 655.35).
+    uint8_t gyro_accel_values[6];
     uint8_t padding[256]; // Guarantee block is at least 256 bytes or more.
 } Config;
 
@@ -175,7 +177,7 @@ void config_set_swap_gyros(bool value);
 void config_set_touch_invert_polarity(bool value);
 void config_set_gyro_user_offset(int8_t x, int8_t y, int8_t z);
 void config_set_thumbstick_smooth_samples(uint8_t value);
-void config_set_gyro_accel(uint8_t mode, uint8_t values[4]);
+void config_set_gyro_accel(uint8_t mode, uint8_t values[6]);
 uint8_t config_get_gyro_accel_mode();
 uint8_t config_get_gyro_accel_value(uint8_t index);
 
