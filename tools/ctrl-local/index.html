@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alpakka local Ctrl</title>
+<style>
+    :root {
+        --bg: #16181d;
+        --panel: #1f2229;
+        --border: #333845;
+        --text: #d8dbe2;
+        --dim: #8a90a0;
+        --accent: #e8a33d;
+    }
+    * { box-sizing: border-box; }
+    body {
+        margin: 0;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-size: 14px;
+        max-width: 720px;
+    }
+    h1 { font-size: 18px; margin: 0 0 4px; }
+    .sub { color: var(--dim); margin-bottom: 20px; }
+    .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 16px;
+        margin-bottom: 16px;
+    }
+    button {
+        background: var(--accent);
+        color: #16181d;
+        border: 0;
+        border-radius: 6px;
+        padding: 8px 16px;
+        font: inherit;
+        font-weight: bold;
+        cursor: pointer;
+    }
+    button:disabled { opacity: 0.4; cursor: default; }
+    #status { margin-left: 12px; color: var(--dim); }
+    #status.ok { color: #6fbf73; }
+    #status.err { color: #e06060; }
+    .row { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
+    .row label { min-width: 110px; color: var(--dim); }
+    input[type=range] { flex: 1; accent-color: var(--accent); }
+    #sens-value {
+        min-width: 60px;
+        text-align: right;
+        font-size: 20px;
+        color: var(--accent);
+    }
+    .presets { display: flex; gap: 8px; }
+    .presets label {
+        min-width: 0;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 12px;
+        cursor: pointer;
+        color: var(--dim);
+    }
+    .presets input { display: none; }
+    .presets input:checked + span { color: var(--accent); }
+    .presets label:has(input:checked) { border-color: var(--accent); color: var(--accent); }
+    #log {
+        height: 220px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+        color: var(--dim);
+        font-size: 12px;
+        margin: 0;
+    }
+    #log .tx { color: #6f9fbf; }
+    #log .rx { color: #6fbf73; }
+    fieldset { border: 0; padding: 0; margin: 0; }
+    fieldset:disabled { opacity: 0.4; }
+</style>
+</head>
+<body>
+
+<h1>Alpakka local Ctrl</h1>
+<div class="sub">Minimal WebUSB config tool &mdash; mouse/gyro sensitivity</div>
+
+<div class="panel">
+    <button id="connect">Connect controller</button>
+    <span id="status">Not connected. Use Chrome or Edge, controller in wired mode.</span>
+</div>
+
+<div class="panel">
+    <fieldset id="controls" disabled>
+        <div class="row">
+            <label>Active preset</label>
+            <div class="presets" id="presets">
+                <label><input type="radio" name="preset" value="0"><span>Low &#9664;</span></label>
+                <label><input type="radio" name="preset" value="1" checked><span>Mid &#9650;</span></label>
+                <label><input type="radio" name="preset" value="2"><span>High &#9654;</span></label>
+            </div>
+        </div>
+        <div class="row">
+            <label for="sens">Sensitivity</label>
+            <input type="range" id="sens" min="0.1" max="8" step="0.1" value="1.0">
+            <span id="sens-value">1.0&times;</span>
+        </div>
+        <div class="row">
+            <label>All presets</label>
+            <span id="all-values" style="color: var(--dim)">? / ? / ?</span>
+        </div>
+    </fieldset>
+</div>
+
+<div class="panel">
+    <pre id="log"></pre>
+</div>
+
+<script>
+"use strict";
+
+// Ctrl protocol constants, see docs/ctrl_protocol.md and src/headers/ctrl.h.
+const CTRL_FLAG_NONE = 1;
+const DEVICE_ALPAKKA = 1;
+const MSG = {LOG: 1, PROC: 2, CONFIG_GET: 3, CONFIG_SET: 4, CONFIG_SHARE: 5,
+             STATUS_GET: 9, STATUS_SHARE: 11};
+const CFG_SENS_MOUSE = 3;
+
+// USB constants, see src/headers/tusb_config.h.
+const USB_FILTERS = [
+    {vendorId: 0x0170},                      // Input Labs (win / generic / test protocol).
+    {vendorId: 0x045E, productId: 0x028E},   // XInput unix protocol (360 pad ids).
+];
+const ITF_WEBUSB = 1;
+const EP_IN = 3;   // ADDR_WEBUSB_IN 0x83.
+const EP_OUT = 4;  // ADDR_WEBUSB_OUT 0x04.
+
+let device = null;
+let sensValues = [1.0, 1.5, 2.0];  // Firmware defaults.
+
+const $ = (id) => document.getElementById(id);
+const logEl = $("log");
+
+function log(text, cls) {
+    const line = document.createElement("span");
+    if (cls) line.className = cls;
+    line.textContent = text + "\n";
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+}
+
+function setStatus(text, cls) {
+    $("status").textContent = text;
+    $("status").className = cls || "";
+}
+
+function packet(msgType, payload) {
+    const data = new Uint8Array(64);
+    data[0] = CTRL_FLAG_NONE;
+    data[1] = DEVICE_ALPAKKA;
+    data[2] = msgType;
+    data[3] = payload.length;
+    data.set(payload, 4);
+    return data;
+}
+
+async function send(msgType, payload, describe) {
+    if (!device) return;
+    try {
+        await device.transferOut(EP_OUT, packet(msgType, payload));
+        if (describe) log("> " + describe, "tx");
+    } catch (error) {
+        disconnect("Send failed: " + error.message);
+    }
+}
+
+function activePreset() {
+    return Number(document.querySelector("input[name=preset]:checked").value);
+}
+
+function refreshUi() {
+    const value = sensValues[activePreset()];
+    $("sens").value = value;
+    $("sens-value").textContent = value.toFixed(1) + "×";
+    $("all-values").textContent =
+        sensValues.map((v, i) => (i === activePreset() ? "[" + v.toFixed(1) + "]"
+                                                       : v.toFixed(1))).join(" / ");
+}
+
+// Send active preset + all three preset values (scaled x10, one byte each).
+function sendSensMouse() {
+    const payload = [CFG_SENS_MOUSE, activePreset(),
+                     ...sensValues.map((v) => Math.round(v * 10)), 0, 0];
+    send(MSG.CONFIG_SET, payload,
+         "CONFIG_SET sens_mouse preset=" + activePreset() +
+         " values=" + sensValues.map((v) => v.toFixed(1)).join("/"));
+}
+
+function handleMessage(bytes) {
+    const type = bytes[2];
+    const len = bytes[3];
+    const payload = bytes.subarray(4, 4 + len);
+    if (type === MSG.LOG) {
+        log(new TextDecoder().decode(payload).trimEnd());
+    } else if (type === MSG.STATUS_SHARE) {
+        log("< Firmware version " + payload[0] + "." + payload[1] + "." + payload[2], "rx");
+    } else if (type === MSG.CONFIG_SHARE && payload[0] === CFG_SENS_MOUSE) {
+        const preset = payload[1];
+        sensValues = [payload[2] / 10, payload[3] / 10, payload[4] / 10];
+        document.querySelector('input[name=preset][value="' + preset + '"]').checked = true;
+        refreshUi();
+        log("< CONFIG_SHARE sens_mouse preset=" + preset +
+            " values=" + sensValues.map((v) => v.toFixed(1)).join("/"), "rx");
+    }
+}
+
+async function readLoop() {
+    while (device) {
+        let result;
+        try {
+            result = await device.transferIn(EP_IN, 64);
+        } catch (error) {
+            if (device) disconnect("Read failed: " + error.message);
+            return;
+        }
+        if (result.data && result.data.byteLength >= 4) {
+            handleMessage(new Uint8Array(result.data.buffer,
+                                         result.data.byteOffset,
+                                         result.data.byteLength));
+        }
+    }
+}
+
+function disconnect(reason) {
+    if (device) { device.close().catch(() => {}); }
+    device = null;
+    $("controls").disabled = true;
+    $("connect").disabled = false;
+    setStatus(reason || "Disconnected.", "err");
+}
+
+async function connect() {
+    if (!navigator.usb) {
+        setStatus("WebUSB not available. Use Chrome or Edge over http://localhost.", "err");
+        return;
+    }
+    try {
+        device = await navigator.usb.requestDevice({filters: USB_FILTERS});
+        await device.open();
+        if (device.configuration === null) await device.selectConfiguration(1);
+        await device.claimInterface(ITF_WEBUSB);
+    } catch (error) {
+        disconnect(error.message);
+        return;
+    }
+    $("connect").disabled = true;
+    $("controls").disabled = false;
+    setStatus("Connected: " + device.productName, "ok");
+    readLoop();
+    await send(MSG.STATUS_GET, [], "STATUS_GET");
+    await send(MSG.CONFIG_GET, [CFG_SENS_MOUSE], "CONFIG_GET sens_mouse");
+}
+
+// Debounce slider updates so we don't flood the wire while dragging.
+let sendTimer = null;
+$("sens").addEventListener("input", () => {
+    const value = Number($("sens").value);
+    sensValues[activePreset()] = value;
+    refreshUi();
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(sendSensMouse, 60);
+});
+
+$("presets").addEventListener("change", () => {
+    refreshUi();
+    sendSensMouse();
+});
+
+$("connect").addEventListener("click", connect);
+navigator.usb?.addEventListener("disconnect", (event) => {
+    if (event.device === device) disconnect("Controller unplugged.");
+});
+</script>
+
+</body>
+</html>
