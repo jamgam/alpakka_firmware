@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stdbool.h>
+#include <pico/time.h>
 #include <tusb.h>
 #include <device/usbd_pvt.h>
 #include "webusb.h"
@@ -170,6 +171,8 @@ void webusb_handle_proc(uint8_t proc) {
     else if (proc == PROC_RESET_FACTORY) config_reset_factory();
     else if (proc == PROC_RESET_CONFIG) config_reset_config();
     else if (proc == PROC_RESET_PROFILES) config_reset_profiles();
+    else if (proc == PROC_GYRO_STREAM_START) webusb_set_gyro_stream(true);
+    else if (proc == PROC_GYRO_STREAM_STOP) webusb_set_gyro_stream(false);
 }
 
 void webusb_handle_config_get(Ctrl_cfg_type key) {
@@ -245,4 +248,53 @@ void webusb_read() {
 
 void webusb_set_pending_config_share(bool value) {
     webusb_pending_config_share = value;
+}
+
+// Gyro data stream for the local web tool (tools/ctrl-local).
+// Samples are batched into a packet and sent directly (best effort, dropped
+// if the endpoint is busy) so they never clog the log/share flush queue.
+// Packet payload: uint32 timestamp (us, at first sample), uint8 sample count,
+// then per sample: uint16 speed (dps x10), uint8 curve multiplier (x10),
+// int16 out x (x100), int16 out y (x100). All little-endian.
+#define GYRO_STREAM_SAMPLE_SIZE 7
+#define GYRO_STREAM_MAX_SAMPLES 7
+static bool gyro_stream_enabled = false;
+static Ctrl gyro_stream_ctrl;
+static uint8_t gyro_stream_samples = 0;
+
+void webusb_set_gyro_stream(bool enabled) {
+    gyro_stream_enabled = enabled;
+    gyro_stream_samples = 0;
+    info("WebUSB: Gyro stream %s\n", enabled ? "started" : "stopped");
+}
+
+void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double out_y) {
+    if (!gyro_stream_enabled) return;
+    if (gyro_stream_samples == 0) {
+        gyro_stream_ctrl = (Ctrl){
+            .protocol_flags = CTRL_FLAG_NONE,
+            .device_id = ALPAKKA,
+            .message_type = GYRO_STREAM,
+        };
+        uint32_t now = time_us_32();
+        memcpy(gyro_stream_ctrl.payload, &now, 4);
+    }
+    uint8_t *sample = (
+        gyro_stream_ctrl.payload + 5 +
+        (gyro_stream_samples * GYRO_STREAM_SAMPLE_SIZE)
+    );
+    uint16_t speed = constrain(speed_dps * 10, 0, 65535);
+    int16_t x = constrain(out_x * 100, -32767, 32767);
+    int16_t y = constrain(out_y * 100, -32767, 32767);
+    memcpy(sample, &speed, 2);
+    sample[2] = constrain(accel_mult * 10, 0, 255);
+    memcpy(sample + 3, &x, 2);
+    memcpy(sample + 5, &y, 2);
+    gyro_stream_samples++;
+    if (gyro_stream_samples >= GYRO_STREAM_MAX_SAMPLES) {
+        gyro_stream_ctrl.payload[4] = gyro_stream_samples;
+        gyro_stream_ctrl.len = 5 + (gyro_stream_samples * GYRO_STREAM_SAMPLE_SIZE);
+        webusb_transfer(gyro_stream_ctrl);
+        gyro_stream_samples = 0;
+    }
 }

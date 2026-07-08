@@ -36,6 +36,7 @@ typedef enum Ctrl_msg_type_enum {
     STATUS_SET,
     STATUS_SHARE,
     PROFILE_OVERWRITE,
+    GYRO_STREAM,
 } Ctrl_msg_type;
 
 typedef enum Ctrl_cfg_type_enum {

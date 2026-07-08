@@ -263,6 +263,10 @@
 #define PROC_SLEEP  PROC_INDEX + 42
 #define PROC_PAIR  PROC_INDEX + 43
 
+// High indexes reserved for the local web tool (tools/ctrl-local).
+#define PROC_GYRO_STREAM_START  PROC_INDEX + 50
+#define PROC_GYRO_STREAM_STOP   PROC_INDEX + 51
+
 typedef enum _ReportType {
     REPORT_KEYBOARD = 1,
     REPORT_MOUSE,

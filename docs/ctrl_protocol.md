@@ -50,6 +50,7 @@ STATUS_GET | 9
 STATUS_SET | 10
 STATUS_SHARE | 11
 PROFILE_OVERWRITE | 12
+GYRO_STREAM | 13
 
 ### Procedure index
 Procedure index as defined in [hid.h](/src/headers/hid.h).
@@ -266,6 +267,23 @@ Direction: `App` -> `Controller`
 **Profile To:** The target profile slot index to be overwritten (1 to 12).
 
 **Profile From:** The profile index to be used as data source. Positive values (1, 12) to use another profile from memory as is. Negative values (-1 to -9) to use profile built-in defaults.
+
+## Gyro STREAM message
+Batched gyro samples for the local web tool (recording). Enabled and disabled
+with the `PROC_GYRO_STREAM_START` / `PROC_GYRO_STREAM_STOP` procedures.
+
+Direction: `Controller` -> `App`
+
+| Byte 0  | 1         | 2            | 3            | 4~7       | 8            | 9~62 |
+| -       | -         | -            | -            | -         | -            | -    |
+| Version | Device Id | Message type | Payload size | Payload   | Payload      | Payload
+|         |           | GYRO_STREAM  | 5 + 7n       | TIMESTAMP | SAMPLE COUNT | SAMPLES
+
+Timestamp is `time_us_32()` at the first sample of the packet (little-endian).
+Each sample is 7 bytes: uint16 angular speed (dps ×10), uint8 acceleration
+curve multiplier (×10), int16 mouse output x (×100), int16 mouse output y
+(×100). Up to 7 samples per packet, one sample per gyro tick while the gyro
+is engaged.
 
 ## Example of config interchange
 ```mermaid
