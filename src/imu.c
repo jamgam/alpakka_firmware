@@ -488,6 +488,39 @@ static bool imu_calibrate_alignment(Vector bias_0, Vector bias_1, Vector up_0, d
         m1[0], m1[1], m1[2], m1[3], m1[4], m1[5], m1[6], m1[7], m1[8]);
     return true;
 }
+
+#define CAL_REST_GYRO_THRESHOLD 150  // Raw units on the 500 dps chip (~2.6 dps).
+#define CAL_REST_HOLD_US 1500000  // Quiet time required to count as at rest.
+#define CAL_REST_TIMEOUT_US 30000000  // Give up waiting after this long.
+
+// Wait until the controller is back at rest (gyro quiet for a sustained
+// window) so the accel offsets are measured flat on the table, not in hand.
+static bool imu_wait_for_rest(Vector bias_0) {
+    info("CALIBRATION: Alignment done, place the controller flat on the table\n");
+    uint32_t start = time_us_32();
+    uint32_t still_since = 0;
+    bool still = false;
+    while(true) {
+        uint32_t now = time_us_32();
+        if ((now - start) > CAL_REST_TIMEOUT_US) return false;
+        Vector raw = imu_read_gyro_raw(PIN_SPI_CS0);
+        bool quiet = (
+            fabs(raw.x - bias_0.x) < CAL_REST_GYRO_THRESHOLD &&
+            fabs(raw.y - bias_0.y) < CAL_REST_GYRO_THRESHOLD &&
+            fabs(raw.z - bias_0.z) < CAL_REST_GYRO_THRESHOLD
+        );
+        if (!quiet) {
+            still = false;
+        } else if (!still) {
+            still = true;
+            still_since = now;
+        } else if ((now - still_since) > CAL_REST_HOLD_US) {
+            info("IMU: rest detected\n");
+            return true;
+        }
+        sleep_us(1000);
+    }
+}
 #endif
 
 void imu_load_calibration() {
@@ -569,8 +602,6 @@ void imu_calibrate() {
     Vector offset_1 = mat3_apply(a1, bias_1);
     info("IMU: cs=%i gyro calibrated x=%.02f y=%.02f z=%.02f\n", PIN_SPI_CS0, offset_0.x, offset_0.y, offset_0.z);
     info("IMU: cs=%i gyro calibrated x=%.02f y=%.02f z=%.02f\n", PIN_SPI_CS1, offset_1.x, offset_1.y, offset_1.z);
-    imu_calibrate_single(PIN_SPI_CS0, 1, &offset_accel_0_x, &offset_accel_0_y, &offset_accel_0_z);
-    imu_calibrate_single(PIN_SPI_CS1, 1, &offset_accel_1_x, &offset_accel_1_y, &offset_accel_1_z);
     config_set_gyro_offset(
         offset_0.x,
         offset_0.y,
@@ -579,14 +610,27 @@ void imu_calibrate() {
         offset_1.y,
         offset_1.z
     );
-    config_set_accel_offset(
-        offset_accel_0_x,
-        offset_accel_0_y,
-        offset_accel_0_z,
-        offset_accel_1_x,
-        offset_accel_1_y,
-        offset_accel_1_z
-    );
+    // Accel offsets must be measured at rest. After the wave phase the
+    // controller is in hand, so wait until it is back on the table.
+    #ifdef DEVICE_ALPAKKA_LITE
+        bool at_rest = imu_wait_for_rest(bias_0);
+    #else
+        bool at_rest = true;
+    #endif
+    if (at_rest) {
+        imu_calibrate_single(PIN_SPI_CS0, 1, &offset_accel_0_x, &offset_accel_0_y, &offset_accel_0_z);
+        imu_calibrate_single(PIN_SPI_CS1, 1, &offset_accel_1_x, &offset_accel_1_y, &offset_accel_1_z);
+        config_set_accel_offset(
+            offset_accel_0_x,
+            offset_accel_0_y,
+            offset_accel_0_z,
+            offset_accel_1_x,
+            offset_accel_1_y,
+            offset_accel_1_z
+        );
+    } else {
+        warn("IMU: rest not detected, keeping stored accel offsets\n");
+    }
     imu_load_calibration();
     #ifdef DEVICE_HAS_LSM6DSV
         // Discard samples batched while calibrating.
