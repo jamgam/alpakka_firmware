@@ -489,6 +489,31 @@ static bool imu_calibrate_alignment(Vector bias_0, Vector bias_1, Vector up_0, d
     return true;
 }
 
+#define CAL_WAVE_PROMPT_US 6000000  // Window to opt into alignment by picking the controller up.
+#define CAL_WAVE_TRIGGER 2000  // Raw units on the 500 dps chip (~35 dps) counts as deliberate motion.
+
+// Alignment encodes mounting geometry and does not drift, so it is opt-in:
+// after the bias phase the user either keeps the controller still (quick
+// calibration, stored matrices kept) or picks it up to redo alignment.
+static bool imu_wait_for_wave(Vector bias_0) {
+    info("CALIBRATION: Keep still for quick calibration, or wave now to recalibrate alignment\n");
+    uint32_t start = time_us_32();
+    uint8_t moving = 0;
+    while((time_us_32() - start) < CAL_WAVE_PROMPT_US) {
+        Vector raw = imu_read_gyro_raw(PIN_SPI_CS0);
+        bool motion = (
+            fabs(raw.x - bias_0.x) > CAL_WAVE_TRIGGER ||
+            fabs(raw.y - bias_0.y) > CAL_WAVE_TRIGGER ||
+            fabs(raw.z - bias_0.z) > CAL_WAVE_TRIGGER
+        );
+        moving = motion ? moving + 1 : 0;
+        if (moving >= 3) return true;
+        sleep_us(1000);
+    }
+    info("IMU: quick calibration, keeping stored alignment matrices\n");
+    return false;
+}
+
 #define CAL_REST_GYRO_THRESHOLD 150  // Raw units on the 500 dps chip (~2.6 dps).
 #define CAL_REST_HOLD_US 1500000  // Quiet time required to count as at rest.
 #define CAL_REST_TIMEOUT_US 30000000  // Give up waiting after this long.
@@ -571,19 +596,24 @@ void imu_calibrate() {
         Vector up_0 = vector_normalize(
             imu_calibrate_raw_mean(PIN_SPI_CS0, true, CFG_CALIBRATION_SAMPLES_ACCEL / 4)
         );
-        double m0[9];
-        double m1[9];
-        if (imu_calibrate_alignment(bias_0, bias_1, up_0, m0, m1)) {
-            float f0[9];
-            float f1[9];
-            for(uint8_t i=0; i<9; i++) {
-                f0[i] = m0[i];
-                f1[i] = m1[i];
+        // Alignment is opt-in (it does not drift): the user picks the
+        // controller up to redo it, or keeps still for a quick calibration.
+        bool waved = imu_wait_for_wave(bias_0);
+        if (waved) {
+            double m0[9];
+            double m1[9];
+            if (imu_calibrate_alignment(bias_0, bias_1, up_0, m0, m1)) {
+                float f0[9];
+                float f1[9];
+                for(uint8_t i=0; i<9; i++) {
+                    f0[i] = m0[i];
+                    f1[i] = m1[i];
+                }
+                config_set_gyro_align(0, f0);
+                config_set_gyro_align(1, f1);
+            } else {
+                warn("IMU: alignment not updated, keeping stored matrices\n");
             }
-            config_set_gyro_align(0, f0);
-            config_set_gyro_align(1, f1);
-        } else {
-            warn("IMU: alignment not updated, keeping stored matrices\n");
         }
     #endif
     // Convert the chip-frame bias into body-frame offsets using the
@@ -611,9 +641,10 @@ void imu_calibrate() {
         offset_1.z
     );
     // Accel offsets must be measured at rest. After the wave phase the
-    // controller is in hand, so wait until it is back on the table.
+    // controller is in hand, so wait until it is back on the table. In the
+    // quick path it never left the table.
     #ifdef DEVICE_ALPAKKA_LITE
-        bool at_rest = imu_wait_for_rest(bias_0);
+        bool at_rest = waved ? imu_wait_for_rest(bias_0) : true;
     #else
         bool at_rest = true;
     #endif
