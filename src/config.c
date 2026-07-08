@@ -157,7 +157,12 @@ void config_write_init() {
         .swap_gyros = 0,
         .touch_invert_polarity = 0,
         .thumbstick_smooth_samples = 0,
+        .gyro_accel_mode = 0,
     };
+    config_cache.gyro_accel_values[0] = 10;  // Slow multiplier 1.0x.
+    config_cache.gyro_accel_values[1] = 20;  // Fast multiplier 2.0x.
+    config_cache.gyro_accel_values[2] = 0;   // Slow threshold 0 dps.
+    config_cache.gyro_accel_values[3] = 75;  // Fast threshold 300 dps.
     config_cache.sens_mouse_values[0] = 1.0,
     config_cache.sens_mouse_values[1] = 1.5,
     config_cache.sens_mouse_values[2] = 2.0,
@@ -534,6 +539,28 @@ void config_set_thumbstick_smooth_samples(uint8_t value) {
     config_cache.thumbstick_smooth_samples = value;
     config_cache_synced = false;
     thumbstick_update_smooth_samples();
+}
+
+void config_set_gyro_accel(uint8_t mode, uint8_t values[4]) {
+    info("Config: gyro_accel mode=%i slow=%.1f fast=%.1f thresholds=%i,%i dps\n",
+        mode,
+        values[0] / 10.0,
+        values[1] / 10.0,
+        values[2] * 4,
+        values[3] * 4
+    );
+    config_cache.gyro_accel_mode = mode;
+    memcpy(config_cache.gyro_accel_values, values, 4);
+    config_cache_synced = false;
+    gyro_update_sensitivity();
+}
+
+uint8_t config_get_gyro_accel_mode() {
+    return config_cache.gyro_accel_mode;
+}
+
+uint8_t config_get_gyro_accel_value(uint8_t index) {
+    return config_cache.gyro_accel_values[index];
 }
 
 void config_set_problem(uint8_t flag, bool state) {

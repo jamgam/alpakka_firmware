@@ -99,6 +99,9 @@ void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[5]) {
     else if (key == THUMBSTICK_SMOOTH_SAMPLES) {
         config_set_thumbstick_smooth_samples(preset);
     }
+    else if (key == GYRO_ACCEL_CURVE) {
+        config_set_gyro_accel(preset, values);
+    }
 }
 
 Ctrl ctrl_config_share(uint8_t index) {
@@ -153,6 +156,13 @@ Ctrl ctrl_config_share(uint8_t index) {
     }
     else if (index == THUMBSTICK_SMOOTH_SAMPLES) {
         ctrl.payload[1] = config->thumbstick_smooth_samples;
+    }
+    else if (index == GYRO_ACCEL_CURVE) {
+        ctrl.payload[1] = config_get_gyro_accel_mode();
+        ctrl.payload[2] = config_get_gyro_accel_value(0);
+        ctrl.payload[3] = config_get_gyro_accel_value(1);
+        ctrl.payload[4] = config_get_gyro_accel_value(2);
+        ctrl.payload[5] = config_get_gyro_accel_value(3);
     }
     return ctrl;
 }

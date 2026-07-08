@@ -16,6 +16,15 @@
 
 double sensitivity_multiplier;
 
+// Gyro acceleration curve (speed-dependent sensitivity).
+// Raw gyro readings are normalized to the IMU0 range: +-32768 == +-500 dps.
+#define GYRO_RAW_PER_DPS (32768.0 / 500)
+static bool accel_curve_enabled = false;
+static double accel_curve_slow = 1;  // Multiplier at/below the slow threshold.
+static double accel_curve_fast = 1;  // Multiplier at/above the fast threshold.
+static double accel_curve_threshold_slow = 0;  // Raw gyro units.
+static double accel_curve_threshold_fast = 0;  // Raw gyro units.
+
 uint8_t world_init = 0;
 Vector world_top;
 Vector world_fw;
@@ -25,6 +34,32 @@ Vector accel_smooth;
 void gyro_update_sensitivity() {
     uint8_t preset = config_get_mouse_sens_preset();
     sensitivity_multiplier = config_get_mouse_sens_value(preset);
+    accel_curve_enabled = config_get_gyro_accel_mode() > 0;
+    accel_curve_slow = config_get_gyro_accel_value(0) / 10.0;
+    accel_curve_fast = config_get_gyro_accel_value(1) / 10.0;
+    accel_curve_threshold_slow = config_get_gyro_accel_value(2) * 4 * GYRO_RAW_PER_DPS;
+    accel_curve_threshold_fast = config_get_gyro_accel_value(3) * 4 * GYRO_RAW_PER_DPS;
+}
+
+// Sensitivity multiplier interpolated from the current angular speed:
+// accel_curve_slow at/below the slow threshold, accel_curve_fast at/above the
+// fast threshold, linear in-between.
+double gyro_accel_curve(Vector gyro) {
+    if (!accel_curve_enabled) return 1;
+    double speed = sqrt(gyro.x*gyro.x + gyro.y*gyro.y + gyro.z*gyro.z);
+    double t;
+    if (accel_curve_threshold_fast <= accel_curve_threshold_slow) {
+        // Degenerate thresholds: step function at the slow threshold.
+        t = speed >= accel_curve_threshold_slow ? 1 : 0;
+    } else {
+        t = constrain(
+            (speed - accel_curve_threshold_slow) /
+            (accel_curve_threshold_fast - accel_curve_threshold_slow),
+            0,
+            1
+        );
+    }
+    return accel_curve_slow + ((accel_curve_fast - accel_curve_slow) * t);
 }
 
 void gyro_accel_correction() {
@@ -151,9 +186,10 @@ void Gyro__report_absolute(Gyro *self) {
 void Gyro__report_incremental(Gyro *self) {
      // Read gyro values.
     Vector imu_gyro = imu_read_gyro();
-    double x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier;
-    double y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier;
-    double z = imu_gyro.z * CFG_GYRO_SENSITIVITY_Z * sensitivity_multiplier;
+    double accel_mult = gyro_accel_curve(imu_gyro);
+    double x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier * accel_mult;
+    double y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier * accel_mult;
+    double z = imu_gyro.z * CFG_GYRO_SENSITIVITY_Z * sensitivity_multiplier * accel_mult;
     // Additional processing.
     double t = 1.0;
     double k = 0.5;

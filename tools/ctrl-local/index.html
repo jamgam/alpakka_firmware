@@ -78,6 +78,11 @@
     }
     #log .tx { color: #6f9fbf; }
     #log .rx { color: #6fbf73; }
+    .accel-value { min-width: 60px; text-align: right; color: var(--accent); }
+    #curve { display: block; margin-top: 8px; }
+    #curve text { fill: var(--dim); font: 10px ui-monospace, monospace; }
+    #curve .grid { stroke: #2c313c; stroke-width: 1; }
+    input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
     fieldset { border: 0; padding: 0; margin: 0; }
     fieldset:disabled { opacity: 0.4; }
 </style>
@@ -115,6 +120,49 @@
 </div>
 
 <div class="panel">
+    <fieldset id="accel-controls" disabled>
+        <div class="row">
+            <label for="accel-enabled">Gyro accel</label>
+            <input type="checkbox" id="accel-enabled">
+            <span style="color: var(--dim)">speed-dependent sensitivity curve</span>
+        </div>
+        <div class="row">
+            <label for="accel-slow">Slow mult</label>
+            <input type="range" id="accel-slow" min="0.1" max="8" step="0.1" value="1.0">
+            <span class="accel-value" id="accel-slow-value">1.0&times;</span>
+        </div>
+        <div class="row">
+            <label for="accel-fast">Fast mult</label>
+            <input type="range" id="accel-fast" min="0.1" max="8" step="0.1" value="2.0">
+            <span class="accel-value" id="accel-fast-value">2.0&times;</span>
+        </div>
+        <div class="row">
+            <label for="accel-tslow">Slow threshold</label>
+            <input type="range" id="accel-tslow" min="0" max="500" step="4" value="0">
+            <span class="accel-value" id="accel-tslow-value">0&deg;/s</span>
+        </div>
+        <div class="row">
+            <label for="accel-tfast">Fast threshold</label>
+            <input type="range" id="accel-tfast" min="0" max="500" step="4" value="300">
+            <span class="accel-value" id="accel-tfast-value">300&deg;/s</span>
+        </div>
+        <svg id="curve" viewBox="0 0 340 150" width="100%" aria-label="Sensitivity multiplier versus angular speed">
+            <g id="curve-grid"></g>
+            <path id="curve-path" fill="none" stroke="var(--accent)" stroke-width="2"
+                  stroke-linejoin="round" stroke-linecap="round"></path>
+            <line id="curve-cursor" stroke="#555c6e" stroke-width="1" y1="10" y2="125"
+                  visibility="hidden"></line>
+            <circle id="curve-dot" r="4" fill="var(--accent)" stroke="var(--panel)"
+                    stroke-width="2" visibility="hidden"></circle>
+        </svg>
+        <div class="row">
+            <label>Readout</label>
+            <span id="curve-readout" style="color: var(--dim)">hover the curve</span>
+        </div>
+    </fieldset>
+</div>
+
+<div class="panel">
     <pre id="log"></pre>
 </div>
 
@@ -127,6 +175,7 @@ const DEVICE_ALPAKKA = 1;
 const MSG = {LOG: 1, PROC: 2, CONFIG_GET: 3, CONFIG_SET: 4, CONFIG_SHARE: 5,
              STATUS_GET: 9, STATUS_SHARE: 11};
 const CFG_SENS_MOUSE = 3;
+const CFG_GYRO_ACCEL_CURVE = 11;
 
 // USB constants, see src/headers/tusb_config.h.
 const USB_FILTERS = [
@@ -213,8 +262,124 @@ function handleMessage(bytes) {
         refreshUi();
         log("< CONFIG_SHARE sens_mouse preset=" + preset +
             " values=" + sensValues.map((v) => v.toFixed(1)).join("/"), "rx");
+    } else if (type === MSG.CONFIG_SHARE && payload[0] === CFG_GYRO_ACCEL_CURVE) {
+        accel.enabled = payload[1] > 0;
+        accel.slow = payload[2] / 10;
+        accel.fast = payload[3] / 10;
+        accel.tSlow = payload[4] * 4;
+        accel.tFast = payload[5] * 4;
+        refreshAccelUi();
+        log("< CONFIG_SHARE gyro_accel " + describeAccel(), "rx");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gyro acceleration curve.
+
+let accel = {enabled: false, slow: 1.0, fast: 2.0, tSlow: 0, tFast: 300};
+
+function describeAccel() {
+    return "mode=" + (accel.enabled ? 1 : 0) +
+           " slow=" + accel.slow.toFixed(1) + "x fast=" + accel.fast.toFixed(1) +
+           "x thresholds=" + accel.tSlow + "," + accel.tFast + "dps";
+}
+
+// Multiplier at a given angular speed, mirroring gyro_accel_curve() in gyro.c.
+function accelCurveAt(speed) {
+    let t;
+    if (accel.tFast <= accel.tSlow) {
+        t = speed >= accel.tSlow ? 1 : 0;  // Degenerate: step function.
+    } else {
+        t = Math.min(Math.max((speed - accel.tSlow) / (accel.tFast - accel.tSlow), 0), 1);
+    }
+    return accel.slow + ((accel.fast - accel.slow) * t);
+}
+
+// Chart geometry: x = angular speed 0..500 dps, y = multiplier 0..yMax.
+const PLOT = {left: 34, right: 332, top: 10, bottom: 125, maxDps: 500};
+const plotX = (dps) => PLOT.left + (dps / PLOT.maxDps) * (PLOT.right - PLOT.left);
+
+function drawCurve() {
+    const yMax = Math.max(accel.slow, accel.fast, 1) * 1.2;
+    const plotY = (mult) => PLOT.bottom - (mult / yMax) * (PLOT.bottom - PLOT.top);
+    // Recessive grid: baseline, 1.0x reference, and top-of-scale lines.
+    const gridLines = [[0, "0"], [1, "1.0"], [yMax / 1.2, (yMax / 1.2).toFixed(1)]];
+    $("curve-grid").innerHTML =
+        gridLines.map(([mult, text]) =>
+            '<line class="grid" x1="' + PLOT.left + '" x2="' + PLOT.right + '"' +
+            ' y1="' + plotY(mult) + '" y2="' + plotY(mult) + '"></line>' +
+            '<text x="' + (PLOT.left - 4) + '" y="' + (plotY(mult) + 3) + '"' +
+            ' text-anchor="end">' + text + "</text>"
+        ).join("") +
+        [0, 250, 500].map((dps) =>
+            '<text x="' + plotX(dps) + '" y="' + (PLOT.bottom + 14) + '"' +
+            ' text-anchor="middle">' + dps + "°/s</text>"
+        ).join("");
+    const points = [];
+    for (let dps = 0; dps <= PLOT.maxDps; dps += 2) {
+        points.push(plotX(dps).toFixed(1) + "," + plotY(accelCurveAt(dps)).toFixed(1));
+    }
+    $("curve-path").setAttribute("d", "M" + points.join(" L"));
+    $("curve-path").setAttribute("opacity", accel.enabled ? 1 : 0.35);
+    drawCurve.plotY = plotY;
+}
+
+function refreshAccelUi() {
+    $("accel-enabled").checked = accel.enabled;
+    $("accel-slow").value = accel.slow;
+    $("accel-fast").value = accel.fast;
+    $("accel-tslow").value = accel.tSlow;
+    $("accel-tfast").value = accel.tFast;
+    $("accel-slow-value").textContent = accel.slow.toFixed(1) + "×";
+    $("accel-fast-value").textContent = accel.fast.toFixed(1) + "×";
+    $("accel-tslow-value").textContent = accel.tSlow + "°/s";
+    $("accel-tfast-value").textContent = accel.tFast + "°/s";
+    drawCurve();
+}
+
+function sendAccel() {
+    const payload = [CFG_GYRO_ACCEL_CURVE, accel.enabled ? 1 : 0,
+                     Math.round(accel.slow * 10), Math.round(accel.fast * 10),
+                     Math.round(accel.tSlow / 4), Math.round(accel.tFast / 4), 0];
+    send(MSG.CONFIG_SET, payload, "CONFIG_SET gyro_accel " + describeAccel());
+}
+
+let accelTimer = null;
+function onAccelInput() {
+    accel.enabled = $("accel-enabled").checked;
+    accel.slow = Number($("accel-slow").value);
+    accel.fast = Number($("accel-fast").value);
+    accel.tSlow = Number($("accel-tslow").value);
+    accel.tFast = Number($("accel-tfast").value);
+    refreshAccelUi();
+    clearTimeout(accelTimer);
+    accelTimer = setTimeout(sendAccel, 60);
+}
+["accel-enabled", "accel-slow", "accel-fast", "accel-tslow", "accel-tfast"]
+    .forEach((id) => $(id).addEventListener("input", onAccelInput));
+
+// Hover crosshair + readout.
+$("curve").addEventListener("mousemove", (event) => {
+    const svg = $("curve");
+    const scale = 340 / svg.getBoundingClientRect().width;
+    const x = (event.clientX - svg.getBoundingClientRect().left) * scale;
+    const dps = Math.min(Math.max((x - PLOT.left) / (PLOT.right - PLOT.left), 0), 1) * PLOT.maxDps;
+    const mult = accelCurveAt(dps);
+    $("curve-cursor").setAttribute("x1", plotX(dps));
+    $("curve-cursor").setAttribute("x2", plotX(dps));
+    $("curve-cursor").setAttribute("visibility", "visible");
+    $("curve-dot").setAttribute("cx", plotX(dps));
+    $("curve-dot").setAttribute("cy", drawCurve.plotY(mult));
+    $("curve-dot").setAttribute("visibility", "visible");
+    $("curve-readout").textContent =
+        Math.round(dps) + "°/s → " + mult.toFixed(2) + "× (× sensitivity preset)";
+});
+$("curve").addEventListener("mouseleave", () => {
+    $("curve-cursor").setAttribute("visibility", "hidden");
+    $("curve-dot").setAttribute("visibility", "hidden");
+    $("curve-readout").textContent = "hover the curve";
+});
+drawCurve();
 
 async function readLoop() {
     while (device) {
@@ -237,6 +402,7 @@ function disconnect(reason) {
     if (device) { device.close().catch(() => {}); }
     device = null;
     $("controls").disabled = true;
+    $("accel-controls").disabled = true;
     $("connect").disabled = false;
     setStatus(reason || "Disconnected.", "err");
 }
@@ -257,10 +423,15 @@ async function connect() {
     }
     $("connect").disabled = true;
     $("controls").disabled = false;
+    $("accel-controls").disabled = false;
     setStatus("Connected: " + device.productName, "ok");
     readLoop();
     await send(MSG.STATUS_GET, [], "STATUS_GET");
     await send(MSG.CONFIG_GET, [CFG_SENS_MOUSE], "CONFIG_GET sens_mouse");
+    // The firmware has a single pending config-share slot, give it time to
+    // flush (one main loop tick) before requesting the next config.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await send(MSG.CONFIG_GET, [CFG_GYRO_ACCEL_CURVE], "CONFIG_GET gyro_accel");
 }
 
 // Debounce slider updates so we don't flood the wire while dragging.

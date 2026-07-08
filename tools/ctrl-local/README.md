@@ -1,8 +1,14 @@
 # Local Ctrl web tool
 
 A minimal, self-contained alternative to the official Ctrl web app, for
-experimenting with custom configuration features over WebUSB. Currently it
-exposes the mouse/gyro sensitivity presets (`SENS_MOUSE`) as a live slider.
+experimenting with custom configuration features over WebUSB. It exposes:
+
+- The mouse/gyro sensitivity presets (`SENS_MOUSE`) as a live slider.
+- The gyro acceleration curve (`GYRO_ACCEL_CURVE`, custom firmware feature):
+  speed-dependent sensitivity that ramps from a *slow* multiplier to a *fast*
+  multiplier as angular speed moves between two thresholds, with a live curve
+  preview. The multiplier stacks on top of the sensitivity preset. Requires
+  firmware built from this branch.
 
 No build step, no dependencies: everything is in `index.html`.
 
@@ -45,6 +51,27 @@ The slider sends `CONFIG_SET` for config index `SENS_MOUSE` with the active
 preset index and the three preset values scaled ×10 (one byte each, so the
 usable range is 0.1–25.5).
 
+## The gyro acceleration curve
+
+Firmware side (all in this branch):
+
+- `GYRO_ACCEL_CURVE` config index 11 (`src/headers/ctrl.h`), handled in
+  `ctrl_config_set()`/`ctrl_config_share()` (`src/ctrl.c`).
+- Stored in the NVM config as `gyro_accel_mode` + 4 bytes
+  (`src/headers/config.h`); zero mode (the value old saved configs read from
+  what used to be padding) means disabled, so no config version bump and no
+  calibration wipe.
+- Applied in `gyro_accel_curve()` (`src/gyro.c`), called from
+  `Gyro__report_incremental()`: the multiplier is interpolated from the raw
+  angular speed magnitude and stacks with the sensitivity preset.
+- Wire format: mode (0=off, 1=linear ramp), then slow multiplier ×10, fast
+  multiplier ×10, slow threshold dps÷4, fast threshold dps÷4 (all one byte).
+  Thresholds are converted to raw gyro units with 32768 raw = 500 dps (IMU0
+  full scale, see `imu_init()`).
+
+Flash the rebuilt firmware (`make DEVICE=alpakka_lite && make load`), then
+tune it live from the page while moving the controller.
+
 ## Extending
 
 - **Other global settings** (deadzone, touch sensitivity, ...) are more
@@ -54,7 +81,7 @@ usable range is 0.1–25.5).
   `thumbstick.c`) use `SECTION_GET`/`SECTION_SET`: read the 58-byte section,
   modify the byte(s), write it back. The firmware reloads the profile
   immediately.
-- Genuinely new behaviors (e.g. a differently shaped gyro response curve)
-  need a firmware-side value to exist first: add a config index or section
-  field in `ctrl.h`, handle it in `ctrl_config_set()`/`ctrl_config_share()`
-  (`src/ctrl.c`), then drive it from here.
+- Genuinely new behaviors follow the same pattern as the gyro accel curve:
+  add a config index or section field in `ctrl.h`, handle it in
+  `ctrl_config_set()`/`ctrl_config_share()` (`src/ctrl.c`), then drive it
+  from here.
