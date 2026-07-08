@@ -13,6 +13,7 @@
 #include "pin.h"
 #include "touch.h"
 #include "vector.h"
+#include "webusb.h"
 
 double sensitivity_multiplier;
 
@@ -41,12 +42,11 @@ void gyro_update_sensitivity() {
     accel_curve_threshold_fast = config_get_gyro_accel_value(3) * 4 * GYRO_RAW_PER_DPS;
 }
 
-// Sensitivity multiplier interpolated from the current angular speed:
-// accel_curve_slow at/below the slow threshold, accel_curve_fast at/above the
-// fast threshold, linear in-between.
-double gyro_accel_curve(Vector gyro) {
+// Sensitivity multiplier interpolated from the current angular speed (in raw
+// gyro units): accel_curve_slow at/below the slow threshold, accel_curve_fast
+// at/above the fast threshold, linear in-between.
+double gyro_accel_curve(double speed) {
     if (!accel_curve_enabled) return 1;
-    double speed = sqrt(gyro.x*gyro.x + gyro.y*gyro.y + gyro.z*gyro.z);
     double t;
     if (accel_curve_threshold_fast <= accel_curve_threshold_slow) {
         // Degenerate thresholds: step function at the slow threshold.
@@ -186,7 +186,12 @@ void Gyro__report_absolute(Gyro *self) {
 void Gyro__report_incremental(Gyro *self) {
      // Read gyro values.
     Vector imu_gyro = imu_read_gyro();
-    double accel_mult = gyro_accel_curve(imu_gyro);
+    double speed = sqrt(
+        (imu_gyro.x * imu_gyro.x) +
+        (imu_gyro.y * imu_gyro.y) +
+        (imu_gyro.z * imu_gyro.z)
+    );
+    double accel_mult = gyro_accel_curve(speed);
     double x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier * accel_mult;
     double y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier * accel_mult;
     double z = imu_gyro.z * CFG_GYRO_SENSITIVITY_Z * sensitivity_multiplier * accel_mult;
@@ -199,6 +204,13 @@ void Gyro__report_incremental(Gyro *self) {
     else if (y < 0 && y > -t) y = -hssnf(t, k, -y);
     if      (z > 0 && z <  t) z =  hssnf(t, k,  z);
     else if (z < 0 && z > -t) z = -hssnf(t, k, -z);
+    // Stream to the local web tool (no-op unless recording is active).
+    webusb_stream_gyro(
+        speed / GYRO_RAW_PER_DPS,
+        accel_mult,
+        x * self->sens_x,
+        y * self->sens_y
+    );
     // Report.
     if (x >= 0) gyro_incremental_output( x * self->sens_x, self->actions_x_pos);
     else        gyro_incremental_output(-x * self->sens_x, self->actions_x_neg);

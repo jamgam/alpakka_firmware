@@ -79,6 +79,9 @@
     #log .tx { color: #6f9fbf; }
     #log .rx { color: #6fbf73; }
     .accel-value { min-width: 60px; text-align: right; color: var(--accent); }
+    .legend { color: var(--dim); font-size: 12px; gap: 20px; }
+    .legend svg { vertical-align: middle; }
+    #record.armed { background: #d14b4b; color: #fff; }
     #curve { display: block; margin-top: 8px; }
     #curve text { fill: var(--dim); font: 10px ui-monospace, monospace; }
     #curve .grid { stroke: #2c313c; stroke-width: 1; }
@@ -147,17 +150,42 @@
             <span class="accel-value" id="accel-tfast-value">300&deg;/s</span>
         </div>
         <svg id="curve" viewBox="0 0 340 150" width="100%" aria-label="Sensitivity multiplier versus angular speed">
+            <g id="curve-hist"></g>
             <g id="curve-grid"></g>
-            <path id="curve-path" fill="none" stroke="var(--accent)" stroke-width="2"
+            <path id="curve-path" fill="none" stroke="#c98416" stroke-width="2"
                   stroke-linejoin="round" stroke-linecap="round"></path>
             <line id="curve-cursor" stroke="#555c6e" stroke-width="1" y1="10" y2="125"
                   visibility="hidden"></line>
-            <circle id="curve-dot" r="4" fill="var(--accent)" stroke="var(--panel)"
+            <circle id="curve-dot" r="4" fill="#c98416" stroke="var(--panel)"
                     stroke-width="2" visibility="hidden"></circle>
         </svg>
+        <div class="row legend">
+            <span><svg width="18" height="8"><line x1="0" y1="4" x2="18" y2="4"
+                stroke="#c98416" stroke-width="2"/></svg> response curve</span>
+            <span id="legend-hist" style="display:none"><svg width="10" height="10">
+                <rect width="10" height="10" fill="#3d8fd1" opacity="0.6"/></svg>
+                recorded time at speed</span>
+        </div>
         <div class="row">
             <label>Readout</label>
             <span id="curve-readout" style="color: var(--dim)">hover the curve</span>
+        </div>
+    </fieldset>
+</div>
+
+<div class="panel">
+    <fieldset id="rec-controls" disabled>
+        <div class="row">
+            <label>Recording</label>
+            <button id="record">&#9679; Record</button>
+            <span id="rec-status" style="color: var(--dim)">
+                idle &mdash; gyro data is captured only while the gyro is engaged
+            </span>
+        </div>
+        <div class="row" id="rec-result-row" style="display: none">
+            <label>Last recording</label>
+            <span id="rec-summary" style="color: var(--dim)"></span>
+            <button id="rec-export">Export CSV</button>
         </div>
     </fieldset>
 </div>
@@ -173,9 +201,11 @@
 const CTRL_FLAG_NONE = 1;
 const DEVICE_ALPAKKA = 1;
 const MSG = {LOG: 1, PROC: 2, CONFIG_GET: 3, CONFIG_SET: 4, CONFIG_SHARE: 5,
-             STATUS_GET: 9, STATUS_SHARE: 11};
+             STATUS_GET: 9, STATUS_SHARE: 11, GYRO_STREAM: 13};
 const CFG_SENS_MOUSE = 3;
 const CFG_GYRO_ACCEL_CURVE = 11;
+const PROC_GYRO_STREAM_START = 252;
+const PROC_GYRO_STREAM_STOP = 253;
 
 // USB constants, see src/headers/tusb_config.h.
 const USB_FILTERS = [
@@ -270,8 +300,124 @@ function handleMessage(bytes) {
         accel.tFast = payload[5] * 4;
         refreshAccelUi();
         log("< CONFIG_SHARE gyro_accel " + describeAccel(), "rx");
+    } else if (type === MSG.GYRO_STREAM) {
+        handleGyroStream(bytes, len);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gyro recording. Packet payload: uint32 time (us), uint8 count, then
+// 7-byte samples: uint16 speed dps x10, uint8 curve mult x10,
+// int16 out x x100, int16 out y x100 (little-endian, see webusb.c).
+
+let recording = null;  // {samples: [...], t0: first firmware timestamp}.
+
+function handleGyroStream(bytes, len) {
+    if (!recording) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset + 4, len);
+    const time = view.getUint32(0, true);
+    const count = view.getUint8(4);
+    if (recording.t0 === null) recording.t0 = time;
+    for (let i = 0; i < count; i++) {
+        const at = 5 + (i * 7);
+        recording.samples.push({
+            t: (time - recording.t0) >>> 0,  // Wraps at ~71 min, fine here.
+            speed: view.getUint16(at, true) / 10,
+            mult: view.getUint8(at + 2) / 10,
+            x: view.getInt16(at + 3, true) / 100,
+            y: view.getInt16(at + 5, true) / 100,
+        });
+    }
+    const last = recording.samples[recording.samples.length - 1];
+    $("rec-status").textContent =
+        "recording: " + recording.samples.length + " samples, " +
+        (last.t / 1e6).toFixed(1) + "s, now " + Math.round(last.speed) + "°/s";
+}
+
+function startRecording() {
+    recording = {samples: [], t0: null};
+    $("record").textContent = "■ Stop";
+    $("record").classList.add("armed");
+    $("rec-status").textContent = "recording: waiting for gyro engagement...";
+    $("rec-result-row").style.display = "none";
+    send(MSG.PROC, [PROC_GYRO_STREAM_START], "PROC gyro_stream_start");
+}
+
+function stopRecording() {
+    send(MSG.PROC, [PROC_GYRO_STREAM_STOP], "PROC gyro_stream_stop");
+    $("record").textContent = "● Record";
+    $("record").classList.remove("armed");
+    const samples = recording ? recording.samples : [];
+    recording = null;
+    if (!samples.length) {
+        $("rec-status").textContent = "idle — no samples captured (was the gyro engaged?)";
+        return;
+    }
+    lastRecording = samples;
+    const seconds = samples[samples.length - 1].t / 1e6;
+    const speeds = samples.map((s) => s.speed).sort((a, b) => a - b);
+    const pct = (p) => Math.round(speeds[Math.floor((speeds.length - 1) * p)]);
+    $("rec-status").textContent = "idle";
+    $("rec-summary").textContent =
+        samples.length + " samples over " + seconds.toFixed(1) + "s · speed p50=" +
+        pct(0.5) + " p90=" + pct(0.9) + " p99=" + pct(0.99) + "°/s";
+    $("rec-result-row").style.display = "";
+    drawHistogram(samples);
+}
+
+let lastRecording = null;
+
+// Time-at-speed distribution behind the response curve, sharing its x axis.
+const HIST_BIN_DPS = 20;
+let histBars = null;  // Normalized bin heights 0..1, or null.
+
+function drawHistogram(samples) {
+    const bins = new Array(Math.ceil(PLOT.maxDps / HIST_BIN_DPS)).fill(0);
+    for (const s of samples) {
+        const bin = Math.min(Math.floor(s.speed / HIST_BIN_DPS), bins.length - 1);
+        bins[bin]++;
+    }
+    const peak = Math.max(...bins);
+    histBars = peak ? bins.map((b) => b / peak) : null;
+    $("legend-hist").style.display = histBars ? "" : "none";
+    drawCurve();
+}
+
+function renderHistogram() {
+    if (!histBars) { $("curve-hist").innerHTML = ""; return; }
+    const width = (PLOT.right - PLOT.left) / histBars.length;
+    $("curve-hist").innerHTML = histBars.map((h, i) => {
+        if (!h) return "";
+        const barHeight = h * (PLOT.bottom - PLOT.top) * 0.9;
+        // 2px gap between adjacent bars.
+        return '<rect x="' + (PLOT.left + (i * width) + 1).toFixed(1) +
+               '" y="' + (PLOT.bottom - barHeight).toFixed(1) +
+               '" width="' + (width - 2).toFixed(1) +
+               '" height="' + barHeight.toFixed(1) +
+               '" fill="#3d8fd1" opacity="0.6"></rect>';
+    }).join("");
+}
+
+function exportCsv() {
+    if (!lastRecording) return;
+    const rows = ["t_us,speed_dps,accel_mult,out_x,out_y"];
+    for (const s of lastRecording) {
+        rows.push(s.t + "," + s.speed + "," + s.mult + "," + s.x + "," + s.y);
+    }
+    const blob = new Blob([rows.join("\n")], {type: "text/csv"});
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "gyro-recording-" +
+        new Date().toISOString().replace(/[:.]/g, "-") + ".csv";
+    link.click();
+    URL.revokeObjectURL(link.href);
+}
+
+$("record").addEventListener("click", () => {
+    if (recording) stopRecording();
+    else startRecording();
+});
+$("rec-export").addEventListener("click", exportCsv);
 
 // ---------------------------------------------------------------------------
 // Gyro acceleration curve.
@@ -322,6 +468,7 @@ function drawCurve() {
     $("curve-path").setAttribute("d", "M" + points.join(" L"));
     $("curve-path").setAttribute("opacity", accel.enabled ? 1 : 0.35);
     drawCurve.plotY = plotY;
+    renderHistogram();
 }
 
 function refreshAccelUi() {
@@ -401,8 +548,15 @@ async function readLoop() {
 function disconnect(reason) {
     if (device) { device.close().catch(() => {}); }
     device = null;
+    if (recording) {
+        recording = null;
+        $("record").textContent = "● Record";
+        $("record").classList.remove("armed");
+        $("rec-status").textContent = "idle — recording aborted by disconnect";
+    }
     $("controls").disabled = true;
     $("accel-controls").disabled = true;
+    $("rec-controls").disabled = true;
     $("connect").disabled = false;
     setStatus(reason || "Disconnected.", "err");
 }
@@ -424,8 +578,11 @@ async function connect() {
     $("connect").disabled = true;
     $("controls").disabled = false;
     $("accel-controls").disabled = false;
+    $("rec-controls").disabled = false;
     setStatus("Connected: " + device.productName, "ok");
     readLoop();
+    // Stop any stream left running by a previous page session.
+    await send(MSG.PROC, [PROC_GYRO_STREAM_STOP], "PROC gyro_stream_stop (reset)");
     await send(MSG.STATUS_GET, [], "STATUS_GET");
     await send(MSG.CONFIG_GET, [CFG_SENS_MOUSE], "CONFIG_GET sens_mouse");
     // The firmware has a single pending config-share slot, give it time to

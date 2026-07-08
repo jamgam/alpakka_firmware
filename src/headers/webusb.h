@@ -14,3 +14,5 @@ void webusb_flush_force();
 void webusb_set_pending_config_share(bool value);
 bool webusb_transfer_wired(Ctrl ctrl);
 void webusb_handle(Ctrl ctrl);
+void webusb_set_gyro_stream(bool enabled);
+void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double out_y);

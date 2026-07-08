@@ -9,6 +9,13 @@ experimenting with custom configuration features over WebUSB. It exposes:
   multiplier as angular speed moves between two thresholds, with a live curve
   preview. The multiplier stacks on top of the sensitivity preset. Requires
   firmware built from this branch.
+- Gyro recording (`GYRO_STREAM`, custom firmware feature): the Record button
+  streams per-tick samples (angular speed, applied curve multiplier, mouse
+  x/y output) while the gyro is engaged. Play an aim-training scenario while
+  recording, then the tool overlays your time-at-speed distribution on the
+  curve chart — showing exactly where your aiming speeds sit relative to the
+  slow/fast thresholds — and reports p50/p90/p99 speeds. Export CSV for
+  deeper analysis.
 
 No build step, no dependencies: everything is in `index.html`.
 
