@@ -14,8 +14,14 @@ experimenting with custom configuration features over WebUSB. It exposes:
   x/y output) while the gyro is engaged. Play an aim-training scenario while
   recording, then the tool overlays your time-at-speed distribution on the
   curve chart — showing exactly where your aiming speeds sit relative to the
-  slow/fast thresholds — and reports p50/p90/p99 speeds. Export CSV for
-  deeper analysis.
+  slow/fast thresholds — plus a speed-over-time graph (peak per time slice,
+  with the thresholds as dashed reference lines) that makes flicks and
+  tracking phases visually distinct, and reports p50/p90/p99 speeds. Export
+  CSV for deeper analysis.
+
+All sliders have a paired number field for exact values; typed values may
+exceed the slider range up to the wire-format limits (25.5x multipliers,
+1020 dps thresholds).
 
 No build step, no dependencies: everything is in `index.html`.
 
