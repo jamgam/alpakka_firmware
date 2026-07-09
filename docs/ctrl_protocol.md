@@ -69,6 +69,7 @@ Procedure index as defined in [hid.h](/src/headers/hid.h).
 | GYRO_USER_OFFSET          | 9
 | THUMBSTICK_SMOOTH_SAMPLES | 10
 | GYRO_ACCEL_CURVE          | 11
+| SCROLL_BUTTONS            | 12
 
 `GYRO_ACCEL_CURVE` payload: preset byte is the mode (0 = off, 1 = linear ramp),
 followed by 6 value bytes: slow multiplier &times;10, fast multiplier &times;10,
@@ -76,6 +77,13 @@ then slow and fast thresholds as uint16 little-endian in dps &times;100
 (0.01 dps resolution, max 655.35 dps). The sensitivity multiplier is
 interpolated between slow and fast as the angular speed moves between the two
 thresholds, and stacks on top of `SENS_MOUSE`.
+
+`SCROLL_BUTTONS` payload (Alpakka Lite): preset byte is the global mode
+(0 = flick, 1 = single trigger), followed by 3 value bytes: notches per flick
+(1-24), flick total duration min and max in ms (1 byte each). Zero bytes in
+stored configs mean built-in defaults (flick, 7 notches, 50-70 ms). A
+per-profile override lives in the profile meta section (see below) and wins
+over the global mode.
 
 ### Section index
 | Key              | Index |
@@ -144,6 +152,11 @@ thresholds, and stacks on top of `SENS_MOUSE`.
 
 ### Section data
 Section structs as defined in [ctrl.h](/src/headers/ctrl.h).
+
+The meta section (58 bytes) carries, after the 24-byte name and the
+control/version bytes, a `scroll_override` byte at offset 28: how the Alpakka
+Lite scroll buttons behave while this profile is active (0 = use the global
+`SCROLL_BUTTONS` config, 1 = single trigger, 2 = flick).
 
 ## Log message
 Message output by the firmware, as strings of arbitrary size.

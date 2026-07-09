@@ -102,6 +102,9 @@ void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[6]) {
     else if (key == GYRO_ACCEL_CURVE) {
         config_set_gyro_accel(preset, values);
     }
+    else if (key == SCROLL_BUTTONS) {
+        config_set_scroll(preset, values[0], values[1], values[2]);
+    }
 }
 
 Ctrl ctrl_config_share(uint8_t index) {
@@ -163,6 +166,14 @@ Ctrl ctrl_config_share(uint8_t index) {
         for (uint8_t i = 0; i < 6; i++) {
             ctrl.payload[2 + i] = config_get_gyro_accel_value(i);
         }
+    }
+    else if (index == SCROLL_BUTTONS) {
+        // Getters resolve zeros to effective defaults, so the app always
+        // sees the values actually in use.
+        ctrl.payload[1] = config_get_scroll_mode();
+        ctrl.payload[2] = config_get_scroll_notches();
+        ctrl.payload[3] = config_get_scroll_flick_min_ms();
+        ctrl.payload[4] = config_get_scroll_flick_max_ms();
     }
     return ctrl;
 }

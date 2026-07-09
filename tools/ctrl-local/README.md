@@ -18,6 +18,12 @@ experimenting with custom configuration features over WebUSB. It exposes:
   with the thresholds as dashed reference lines) that makes flicks and
   tracking phases visually distinct, and reports p50/p90/p99 speeds. Export
   CSV for deeper analysis.
+- Scroll button behavior (`SCROLL_BUTTONS`, custom firmware feature): global
+  mode (realistic multi-notch *flick* or plain *single trigger*), notches per
+  flick and the flick duration window (min-max ms), plus a per-profile
+  override (Global / Single / Flick) stored in each profile's meta section —
+  e.g. flick on the desktop profile but single trigger on an FPS profile
+  where the buttons are rebound to grenades.
 
 All sliders have a paired number field for exact values; typed values may
 exceed the slider range up to the wire-format limits (25.5x multipliers,
@@ -85,6 +91,24 @@ Firmware side (all in this branch):
 
 Flash the rebuilt firmware (`make DEVICE=alpakka_lite && make load`), then
 tune it live from the page while moving the controller.
+
+## Scroll buttons
+
+Firmware side (all in this branch, Alpakka Lite only):
+
+- `SCROLL_BUTTONS` config index 12: global mode (0=flick, 1=single trigger),
+  notches per flick (1-24), and the flick total duration window in ms (two
+  bytes, 10-255). Stored in 4 former padding bytes of the NVM config; zeros
+  (old configs) mean the built-in defaults (flick, 7 notches, 50-70 ms).
+- Per-profile override: `scroll_override` byte at offset 28 of the profile
+  meta section (0=use global, 1=single, 2=flick). Old profiles read 0, so no
+  profile version bump. The page fetches each profile's meta on connect
+  (named rows appear as they load) and writes overrides back with
+  `SECTION_SET` — read-modify-write, so names and versions are preserved.
+- Behavior lives in `profile.c`: flicks interpolate the measured wheel gap
+  shape to the configured notch count and rescale it into the configured
+  duration window; single-trigger mode presses on the press edge and releases
+  on the release edge, so hold bindings work like a normal button.
 
 ## Extending
 

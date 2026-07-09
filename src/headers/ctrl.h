@@ -51,6 +51,7 @@ typedef enum Ctrl_cfg_type_enum {
     GYRO_USER_OFFSET,
     THUMBSTICK_SMOOTH_SAMPLES,
     GYRO_ACCEL_CURVE,
+    SCROLL_BUTTONS,
 } Ctrl_cfg_type;
 
 typedef enum CtrlSectionType_enum {
@@ -133,7 +134,11 @@ typedef struct __packed _CtrlProfileMeta {
     uint8_t version_major;
     uint8_t version_minor;
     uint8_t version_patch;
-    uint8_t _padding[30];
+    // Scroll button behavior for this profile: 0=use global config,
+    // 1=single trigger, 2=flick. Carved from former padding, so profiles
+    // saved before the field existed read as 0 (use global).
+    uint8_t scroll_override;
+    uint8_t _padding[29];
 } CtrlProfileMeta;
 
 typedef struct __packed _CtrlButton {

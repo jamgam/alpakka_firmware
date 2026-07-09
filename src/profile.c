@@ -49,18 +49,23 @@ bool profile_led_lock = false;  // Extern.
 // presses == N discrete notches spread over time.
 // Relative gap *shape* between the notches of a flick, captured from a real
 // wheel flick. Only the proportions matter here: each flick is rescaled to a
-// random total duration in [MIN, MAX] ms, so the shape stays but the speed
-// varies. Every flick fires exactly SCROLL_FLICK_NOTCHES notches, so the scroll
-// distance never changes under you.
+// total duration randomized inside the configured [min, max] ms window, so
+// the shape stays but the speed varies. Notch count and duration window come
+// from the config (SCROLL_BUTTONS, settable from the ctrl app); every flick
+// fires the exact configured notch count, so the scroll distance never
+// changes under you. A per-profile meta override can force single-trigger
+// (plain button) or flick behavior regardless of the global setting.
 static const uint16_t scroll_gap_base[] = {13, 11, 10, 11, 15, 19};  // measured flick shape
-#define SCROLL_FLICK_NOTCHES (1 + sizeof(scroll_gap_base) / sizeof(scroll_gap_base[0]))
-#define SCROLL_FLICK_TOTAL_MIN_MS 50.0f
-#define SCROLL_FLICK_TOTAL_MAX_MS 70.0f
+#define SCROLL_GAP_BASE_LEN (sizeof(scroll_gap_base) / sizeof(scroll_gap_base[0]))
+#define SCROLL_NOTCHES_MAX 24
 
-static bool scroll_up_state = false;
-static bool scroll_down_state = false;
-static uint64_t scroll_up_ts = 0;
-static uint64_t scroll_down_ts = 0;
+typedef struct {
+    bool state;
+    uint64_t ts;
+    bool held_single;  // Press was emitted in single mode; release when the button releases.
+} ScrollButton;
+static ScrollButton scroll_up;
+static ScrollButton scroll_down;
 
 // Tiny xorshift32 PRNG. Self-seeds from the timer on first use; we don't need
 // cryptographic quality, just per-flick variety.
@@ -83,37 +88,77 @@ static float scroll_rng_range(float lo, float hi) {
 // bindings behave as taps instead of sticking; scroll bindings ignore the
 // release and just accumulate one notch, giving the flick.
 static void profile_scroll_flick(uint8_t *actions) {
-    const uint8_t gaps = SCROLL_FLICK_NOTCHES - 1;
-    // Jitter each gap of the measured shape a little for per-notch texture...
-    float w[SCROLL_FLICK_NOTCHES - 1];
+    uint8_t notches = config_get_scroll_notches();
+    if (notches > SCROLL_NOTCHES_MAX) notches = SCROLL_NOTCHES_MAX;
+    if (notches <= 1) {
+        hid_press_multiple_later(actions, 0);
+        hid_release_multiple_later(actions, 10);
+        return;
+    }
+    const uint8_t gaps = notches - 1;
+    // Sample the measured gap shape at evenly spaced points (linear
+    // interpolation), so any notch count keeps the same fast-start-then-coast
+    // profile, and jitter each gap a little for per-notch texture...
+    float w[SCROLL_NOTCHES_MAX - 1];
     float wsum = 0;
     for (uint8_t i = 0; i < gaps; i++) {
-        w[i] = scroll_gap_base[i] * scroll_rng_range(0.85f, 1.15f);
+        float pos = gaps > 1 ? (float)i * (SCROLL_GAP_BASE_LEN - 1) / (gaps - 1) : 0;
+        uint8_t k = (uint8_t)pos;
+        uint8_t k1 = (k + 1 < SCROLL_GAP_BASE_LEN) ? k + 1 : k;
+        float frac = pos - k;
+        float base = scroll_gap_base[k] * (1 - frac) + scroll_gap_base[k1] * frac;
+        w[i] = base * scroll_rng_range(0.85f, 1.15f);
         wsum += w[i];
     }
-    // ...then rescale the whole flick to a random total duration, so however the
-    // gaps wobbled, the flick still lands inside [MIN, MAX] ms.
-    float total = scroll_rng_range(SCROLL_FLICK_TOTAL_MIN_MS, SCROLL_FLICK_TOTAL_MAX_MS);
+    // ...then rescale the whole flick to a random total duration, so however
+    // the gaps wobbled, the flick still lands inside the configured window.
+    float min_ms = config_get_scroll_flick_min_ms();
+    float max_ms = config_get_scroll_flick_max_ms();
+    if (max_ms < min_ms) max_ms = min_ms;
+    float total = scroll_rng_range(min_ms, max_ms);
     float scale = total / wsum;
     uint32_t t = 0;  // Notch 0 fires now; the rest at their cumulative offsets.
-    for (uint8_t i = 0; i < SCROLL_FLICK_NOTCHES; i++) {
+    for (uint8_t i = 0; i < notches; i++) {
         hid_press_multiple_later(actions, (uint16_t)t);
         hid_release_multiple_later(actions, (uint16_t)(t + 10));
         if (i < gaps) t += (uint32_t)(w[i] * scale + 0.5f);
     }
 }
 
-static void profile_scroll_button(uint8_t pin, bool *state, uint64_t *ts, uint8_t *actions) {
+// Effective behavior for the active profile: the per-profile meta override
+// (1=single, 2=flick) wins over the global config (0=flick, 1=single).
+static bool profile_scroll_single_mode() {
+    if (profile_active_index < PROFILE_SLOTS) {
+        CtrlProfileMeta *meta = &config_profile_read(profile_active_index)->sections[SECTION_META].meta;
+        if (meta->scroll_override == 1) return true;
+        if (meta->scroll_override == 2) return false;
+    }
+    return config_get_scroll_mode() == 1;
+}
+
+static void profile_scroll_button(uint8_t pin, ScrollButton *btn, uint8_t *actions) {
     bool pressed = !gpio_get(pin);  // Active-low with internal pull-up.
-    if (pressed && !*state) {
+    if (pressed && !btn->state) {
         // Debounce the press edge (mirrors CFG_PRESS_DEBOUNCE for buttons).
-        if (time_us_64() < *ts + (CFG_PRESS_DEBOUNCE * 1000)) return;
-        *state = true;
-        *ts = time_us_64();
-        profile_scroll_flick(actions);
-    } else if (!pressed && *state) {
-        *state = false;
-        *ts = time_us_64();
+        if (time_us_64() < btn->ts + (CFG_PRESS_DEBOUNCE * 1000)) return;
+        btn->state = true;
+        btn->ts = time_us_64();
+        if (profile_scroll_single_mode()) {
+            // Single trigger: behave like a plain button, one press now and
+            // the release when the physical button is released (so holds
+            // still work for non-scroll bindings).
+            btn->held_single = true;
+            hid_press_multiple(actions);
+        } else {
+            profile_scroll_flick(actions);
+        }
+    } else if (!pressed && btn->state) {
+        btn->state = false;
+        btn->ts = time_us_64();
+        if (btn->held_single) {
+            btn->held_single = false;
+            hid_release_multiple(actions);
+        }
     }
 }
 
@@ -122,8 +167,8 @@ static void profile_scroll_button(uint8_t pin, bool *state, uint64_t *ts, uint8_
 // repurpose and stay remappable in the app). Default binding is scroll up/down.
 static void profile_report_scroll_buttons(Profile *self) {
     Rotary *r = &self->rotary;
-    profile_scroll_button(PIN_SCROLL_UP,   &scroll_up_state,   &scroll_up_ts,   r->actions[r->mode][ROTARY_UP]);
-    profile_scroll_button(PIN_SCROLL_DOWN, &scroll_down_state, &scroll_down_ts, r->actions[r->mode][ROTARY_DOWN]);
+    profile_scroll_button(PIN_SCROLL_UP,   &scroll_up,   r->actions[r->mode][ROTARY_UP]);
+    profile_scroll_button(PIN_SCROLL_DOWN, &scroll_down, r->actions[r->mode][ROTARY_DOWN]);
 }
 
 static void profile_scroll_buttons_init() {

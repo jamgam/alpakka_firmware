@@ -127,6 +127,12 @@ typedef struct __packed _Config {
     // Slow/fast multiplier x10 (1 byte each), then slow/fast threshold as
     // uint16 little-endian in dps x100 (0.01 dps resolution, max 655.35).
     uint8_t gyro_accel_values[6];
+    // Scroll buttons global behavior. Zero values (as read from configs saved
+    // before these fields existed) mean built-in defaults.
+    uint8_t scroll_mode;          // 0=flick, 1=single trigger.
+    uint8_t scroll_notches;       // Notches per flick (0 = default 7).
+    uint8_t scroll_flick_min_ms;  // Flick total duration min (0 = default 50).
+    uint8_t scroll_flick_max_ms;  // Flick total duration max (0 = default 70).
     uint8_t padding[256]; // Guarantee block is at least 256 bytes or more.
 } Config;
 
@@ -180,6 +186,11 @@ void config_set_thumbstick_smooth_samples(uint8_t value);
 void config_set_gyro_accel(uint8_t mode, uint8_t values[6]);
 uint8_t config_get_gyro_accel_mode();
 uint8_t config_get_gyro_accel_value(uint8_t index);
+void config_set_scroll(uint8_t mode, uint8_t notches, uint8_t min_ms, uint8_t max_ms);
+uint8_t config_get_scroll_mode();
+uint8_t config_get_scroll_notches();
+uint8_t config_get_scroll_flick_min_ms();
+uint8_t config_get_scroll_flick_max_ms();
 
 // Profiles.
 uint8_t config_get_profile();

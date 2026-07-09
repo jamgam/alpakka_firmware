@@ -167,6 +167,10 @@ void config_write_init() {
         .touch_invert_polarity = 0,
         .thumbstick_smooth_samples = 0,
         .gyro_accel_mode = 0,
+        .scroll_mode = 0,           // Flick.
+        .scroll_notches = 7,
+        .scroll_flick_min_ms = 50,
+        .scroll_flick_max_ms = 70,
     };
     config_cache.gyro_accel_values[0] = 10;  // Slow multiplier 1.0x.
     config_cache.gyro_accel_values[1] = 20;  // Fast multiplier 2.0x.
@@ -578,6 +582,33 @@ uint8_t config_get_gyro_accel_mode() {
 
 uint8_t config_get_gyro_accel_value(uint8_t index) {
     return config_cache.gyro_accel_values[index];
+}
+
+void config_set_scroll(uint8_t mode, uint8_t notches, uint8_t min_ms, uint8_t max_ms) {
+    info("Config: scroll mode=%i notches=%i flick=%i-%ims\n", mode, notches, min_ms, max_ms);
+    config_cache.scroll_mode = mode;
+    config_cache.scroll_notches = notches;
+    config_cache.scroll_flick_min_ms = min_ms;
+    config_cache.scroll_flick_max_ms = max_ms;
+    config_cache_synced = false;
+}
+
+// Zero values mean "built-in default" so configs saved before the fields
+// existed (when these bytes were padding) keep the original behavior.
+uint8_t config_get_scroll_mode() {
+    return config_cache.scroll_mode;
+}
+
+uint8_t config_get_scroll_notches() {
+    return config_cache.scroll_notches ? config_cache.scroll_notches : 7;
+}
+
+uint8_t config_get_scroll_flick_min_ms() {
+    return config_cache.scroll_flick_min_ms ? config_cache.scroll_flick_min_ms : 50;
+}
+
+uint8_t config_get_scroll_flick_max_ms() {
+    return config_cache.scroll_flick_max_ms ? config_cache.scroll_flick_max_ms : 70;
 }
 
 void config_set_problem(uint8_t flag, bool state) {

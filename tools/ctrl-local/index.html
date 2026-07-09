@@ -92,6 +92,23 @@
     input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
     fieldset { border: 0; padding: 0; margin: 0; }
     fieldset:disabled { opacity: 0.4; }
+    select {
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        font: inherit;
+        padding: 2px 6px;
+    }
+    .overrides { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 20px; }
+    .overrides .prow { display: flex; align-items: center; gap: 8px; }
+    .overrides .pname {
+        flex: 1;
+        color: var(--dim);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
 </style>
 </head>
 <body>
@@ -188,6 +205,45 @@
 </div>
 
 <div class="panel">
+    <fieldset id="scroll-controls" disabled>
+        <div class="row">
+            <label>Scroll buttons</label>
+            <div class="presets" id="scroll-mode">
+                <label><input type="radio" name="scroll-mode" value="0" checked><span>Flick</span></label>
+                <label><input type="radio" name="scroll-mode" value="1"><span>Single trigger</span></label>
+            </div>
+        </div>
+        <div class="row">
+            <label for="scroll-notches">Notches/flick</label>
+            <input type="range" id="scroll-notches" min="1" max="24" step="1" value="7">
+            <input type="number" class="num" id="scroll-notches-num" min="1" max="24"
+                   step="1" value="7">
+            <span class="unit"></span>
+        </div>
+        <div class="row">
+            <label for="scroll-min">Flick time min</label>
+            <input type="range" id="scroll-min" min="10" max="255" step="1" value="50">
+            <input type="number" class="num" id="scroll-min-num" min="10" max="255"
+                   step="1" value="50">
+            <span class="unit">ms</span>
+        </div>
+        <div class="row">
+            <label for="scroll-max">Flick time max</label>
+            <input type="range" id="scroll-max" min="10" max="255" step="1" value="70">
+            <input type="number" class="num" id="scroll-max-num" min="10" max="255"
+                   step="1" value="70">
+            <span class="unit">ms</span>
+        </div>
+        <div class="row">
+            <label>Per profile</label>
+            <span style="color: var(--dim)">override the global behavior on specific
+                profiles (saved into the profile itself)</span>
+        </div>
+        <div id="profile-overrides" class="overrides"></div>
+    </fieldset>
+</div>
+
+<div class="panel">
     <fieldset id="rec-controls" disabled>
         <div class="row">
             <label>Recording</label>
@@ -239,11 +295,18 @@
 const CTRL_FLAG_NONE = 1;
 const DEVICE_ALPAKKA = 1;
 const MSG = {LOG: 1, PROC: 2, CONFIG_GET: 3, CONFIG_SET: 4, CONFIG_SHARE: 5,
+             SECTION_GET: 6, SECTION_SET: 7, SECTION_SHARE: 8,
              STATUS_GET: 9, STATUS_SHARE: 11, GYRO_STREAM: 13};
 const CFG_SENS_MOUSE = 3;
 const CFG_GYRO_ACCEL_CURVE = 11;
+const CFG_SCROLL_BUTTONS = 12;
+const SECTION_META = 1;
 const PROC_GYRO_STREAM_START = 252;
 const PROC_GYRO_STREAM_STOP = 253;
+// Profile meta section layout (58 bytes): name[24], control_byte,
+// version_major/minor/patch, scroll_override, padding.
+const META_SCROLL_OVERRIDE = 28;
+const PROFILE_COUNT = 13;  // Home (0) + regular profiles 1-12.
 
 // USB constants, see src/headers/tusb_config.h.
 const USB_FILTERS = [
@@ -348,6 +411,15 @@ function handleMessage(bytes) {
         accel.tFast = (payload[6] | (payload[7] << 8)) / 100;
         refreshAccelUi();
         log("< CONFIG_SHARE gyro_accel " + describeAccel(), "rx");
+    } else if (type === MSG.CONFIG_SHARE && payload[0] === CFG_SCROLL_BUTTONS) {
+        scroll.mode = payload[1];
+        scroll.notches = payload[2];
+        scroll.minMs = payload[3];
+        scroll.maxMs = payload[4];
+        refreshScrollUi();
+        log("< CONFIG_SHARE scroll " + describeScroll(), "rx");
+    } else if (type === MSG.SECTION_SHARE && payload[1] === SECTION_META) {
+        handleMetaShare(payload);
     } else if (type === MSG.GYRO_STREAM) {
         handleGyroStream(bytes, len);
     }
@@ -562,6 +634,98 @@ $("record").addEventListener("click", () => {
 $("rec-export").addEventListener("click", exportCsv);
 
 // ---------------------------------------------------------------------------
+// Scroll buttons: global behavior (CONFIG index 12) and per-profile override
+// stored in each profile's meta section (0=use global, 1=single, 2=flick).
+
+let scroll = {mode: 0, notches: 7, minMs: 50, maxMs: 70};
+let profileMeta = new Array(PROFILE_COUNT).fill(null);  // Uint8Array(58) each.
+
+function describeScroll() {
+    return "mode=" + (scroll.mode === 1 ? "single" : "flick") +
+           " notches=" + scroll.notches +
+           " flick=" + scroll.minMs + "-" + scroll.maxMs + "ms";
+}
+
+function refreshScrollUi() {
+    document.querySelector('input[name=scroll-mode][value="' + scroll.mode + '"]')
+        .checked = true;
+    $("scroll-notches").value = scroll.notches;
+    $("scroll-notches-num").value = scroll.notches;
+    $("scroll-min").value = scroll.minMs;
+    $("scroll-min-num").value = scroll.minMs;
+    $("scroll-max").value = scroll.maxMs;
+    $("scroll-max-num").value = scroll.maxMs;
+}
+
+function sendScroll() {
+    send(MSG.CONFIG_SET,
+         [CFG_SCROLL_BUTTONS, scroll.mode, scroll.notches, scroll.minMs, scroll.maxMs],
+         "CONFIG_SET scroll " + describeScroll());
+}
+
+let scrollTimer = null;
+function setScrollField(field, raw, min, max) {
+    if (field) scroll[field] = sanitize(raw, min, max, 1, scroll[field]);
+    // Keep the flick duration window ordered by dragging the other bound along.
+    if (field === "minMs" && scroll.maxMs < scroll.minMs) scroll.maxMs = scroll.minMs;
+    if (field === "maxMs" && scroll.maxMs < scroll.minMs) scroll.minMs = scroll.maxMs;
+    scroll.mode = Number(document.querySelector("input[name=scroll-mode]:checked").value);
+    refreshScrollUi();
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(sendScroll, 60);
+}
+[["scroll-notches", "notches", 1, 24],
+ ["scroll-min", "minMs", 10, 255],
+ ["scroll-max", "maxMs", 10, 255]].forEach(([id, field, min, max]) => {
+    $(id).addEventListener("input", () => setScrollField(field, $(id).value, min, max));
+    $(id + "-num").addEventListener("change",
+        () => setScrollField(field, $(id + "-num").value, min, max));
+});
+$("scroll-mode").addEventListener("change", () => setScrollField(null));
+
+// Per-profile override rows. Selects stay disabled until that profile's meta
+// section has been fetched, since writes are read-modify-write of the whole
+// 58-byte section (name and version live in the same bytes).
+const OVERRIDE_NAMES = ["Global", "Single", "Flick"];
+$("profile-overrides").innerHTML = Array.from({length: PROFILE_COUNT}, (_, i) =>
+    '<div class="prow"><span class="pname" id="pname-' + i + '">' + i +
+    (i === 0 ? " Home" : " ...") + '</span><select id="povr-' + i + '" disabled>' +
+    OVERRIDE_NAMES.map((name, v) =>
+        '<option value="' + v + '">' + name + "</option>").join("") +
+    "</select></div>"
+).join("");
+for (let i = 0; i < PROFILE_COUNT; i++) {
+    $("povr-" + i).addEventListener("change", () => sendProfileOverride(i));
+}
+
+function handleMetaShare(payload) {
+    const index = payload[0];
+    if (index >= PROFILE_COUNT) return;
+    profileMeta[index] = payload.slice(2, 60);
+    const name = new TextDecoder().decode(profileMeta[index].slice(0, 24))
+        .replace(/\0[\s\S]*$/, "").trim();
+    $("pname-" + index).textContent =
+        index + " " + (index === 0 ? "Home" : (name || "(unnamed)"));
+    const override = profileMeta[index][META_SCROLL_OVERRIDE];
+    $("povr-" + index).value = String(override <= 2 ? override : 0);
+    $("povr-" + index).disabled = false;
+}
+
+function sendProfileOverride(index) {
+    const meta = profileMeta[index];
+    if (!meta) return;
+    meta[META_SCROLL_OVERRIDE] = Number($("povr-" + index).value);
+    send(MSG.SECTION_SET, [index, SECTION_META, ...meta],
+         "SECTION_SET meta profile=" + index + " scroll=" +
+         OVERRIDE_NAMES[meta[META_SCROLL_OVERRIDE]]);
+}
+
+function resetProfileOverrides() {
+    profileMeta.fill(null);
+    for (let i = 0; i < PROFILE_COUNT; i++) $("povr-" + i).disabled = true;
+}
+
+// ---------------------------------------------------------------------------
 // Gyro acceleration curve.
 
 let accel = {enabled: false, slow: 1.0, fast: 2.0, tSlow: 0, tFast: 300};
@@ -710,8 +874,10 @@ function disconnect(reason) {
     }
     $("controls").disabled = true;
     $("accel-controls").disabled = true;
+    $("scroll-controls").disabled = true;
     $("rec-controls").disabled = true;
     $("connect").disabled = false;
+    resetProfileOverrides();
     setStatus(reason || "Disconnected.", "err");
 }
 
@@ -732,6 +898,7 @@ async function connect() {
     $("connect").disabled = true;
     $("controls").disabled = false;
     $("accel-controls").disabled = false;
+    $("scroll-controls").disabled = false;
     $("rec-controls").disabled = false;
     setStatus("Connected: " + device.productName, "ok");
     readLoop();
@@ -743,6 +910,14 @@ async function connect() {
     // flush (one main loop tick) before requesting the next config.
     await new Promise((resolve) => setTimeout(resolve, 100));
     await send(MSG.CONFIG_GET, [CFG_GYRO_ACCEL_CURVE], "CONFIG_GET gyro_accel");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await send(MSG.CONFIG_GET, [CFG_SCROLL_BUTTONS], "CONFIG_GET scroll");
+    // Same single-slot pacing for the per-profile meta sections.
+    log("> SECTION_GET meta for profiles 0-" + (PROFILE_COUNT - 1), "tx");
+    for (let i = 0; i < PROFILE_COUNT && device; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await send(MSG.SECTION_GET, [i, SECTION_META]);
+    }
 }
 
 // Debounce updates so we don't flood the wire while dragging.
