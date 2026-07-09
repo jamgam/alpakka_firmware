@@ -109,6 +109,7 @@
         text-overflow: ellipsis;
         white-space: nowrap;
     }
+    .overrides .pname.active { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -119,6 +120,10 @@
 <div class="panel">
     <button id="connect">Connect controller</button>
     <span id="status">Not connected. Use Chrome or Edge, controller in wired mode.</span>
+    <div style="margin-top: 10px">
+        <span style="color: var(--dim)">Active profile:</span>
+        <span id="profile-now" style="color: var(--accent)">?</span>
+    </div>
 </div>
 
 <div class="panel">
@@ -300,6 +305,7 @@ const MSG = {LOG: 1, PROC: 2, CONFIG_GET: 3, CONFIG_SET: 4, CONFIG_SHARE: 5,
 const CFG_SENS_MOUSE = 3;
 const CFG_GYRO_ACCEL_CURVE = 11;
 const CFG_SCROLL_BUTTONS = 12;
+const CFG_ACTIVE_PROFILE = 13;
 const SECTION_META = 1;
 const PROC_GYRO_STREAM_START = 252;
 const PROC_GYRO_STREAM_STOP = 253;
@@ -318,7 +324,7 @@ const EP_IN = 3;   // ADDR_WEBUSB_IN 0x83.
 const EP_OUT = 4;  // ADDR_WEBUSB_OUT 0x04.
 
 let device = null;
-let sensValues = [1.0, 1.5, 2.0];  // Firmware defaults.
+let sensValues = [0.9, 1.0, 1.1];  // Firmware defaults (low/mid/high).
 
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
@@ -418,6 +424,10 @@ function handleMessage(bytes) {
         scroll.maxMs = payload[4];
         refreshScrollUi();
         log("< CONFIG_SHARE scroll " + describeScroll(), "rx");
+    } else if (type === MSG.CONFIG_SHARE && payload[0] === CFG_ACTIVE_PROFILE) {
+        activeProfile = payload[1];
+        refreshProfileDisplay();
+        log("< CONFIG_SHARE active_profile=" + activeProfile, "rx");
     } else if (type === MSG.SECTION_SHARE && payload[1] === SECTION_META) {
         handleMetaShare(payload);
     } else if (type === MSG.GYRO_STREAM) {
@@ -704,11 +714,26 @@ function handleMetaShare(payload) {
     profileMeta[index] = payload.slice(2, 60);
     const name = new TextDecoder().decode(profileMeta[index].slice(0, 24))
         .replace(/\0[\s\S]*$/, "").trim();
-    $("pname-" + index).textContent =
-        index + " " + (index === 0 ? "Home" : (name || "(unnamed)"));
+    profileNames[index] = index === 0 ? "Home" : (name || "(unnamed)");
+    $("pname-" + index).textContent = index + " " + profileNames[index];
     const override = profileMeta[index][META_SCROLL_OVERRIDE];
     $("povr-" + index).value = String(override <= 2 ? override : 0);
     $("povr-" + index).disabled = false;
+    refreshProfileDisplay();  // The active profile's name may have just loaded.
+}
+
+// Active profile, as pushed by the firmware on connect and on every profile
+// switch made on the controller.
+let activeProfile = null;
+let profileNames = new Array(PROFILE_COUNT).fill(null);
+
+function refreshProfileDisplay() {
+    $("profile-now").textContent = activeProfile === null ? "?" :
+        activeProfile + (profileNames[activeProfile] ?
+                         " — " + profileNames[activeProfile] : "");
+    for (let i = 0; i < PROFILE_COUNT; i++) {
+        $("pname-" + i).classList.toggle("active", i === activeProfile);
+    }
 }
 
 function sendProfileOverride(index) {
@@ -722,6 +747,9 @@ function sendProfileOverride(index) {
 
 function resetProfileOverrides() {
     profileMeta.fill(null);
+    profileNames.fill(null);
+    activeProfile = null;
+    refreshProfileDisplay();
     for (let i = 0; i < PROFILE_COUNT; i++) $("povr-" + i).disabled = true;
 }
 
@@ -912,6 +940,8 @@ async function connect() {
     await send(MSG.CONFIG_GET, [CFG_GYRO_ACCEL_CURVE], "CONFIG_GET gyro_accel");
     await new Promise((resolve) => setTimeout(resolve, 100));
     await send(MSG.CONFIG_GET, [CFG_SCROLL_BUTTONS], "CONFIG_GET scroll");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await send(MSG.CONFIG_GET, [CFG_ACTIVE_PROFILE], "CONFIG_GET active_profile");
     // Same single-slot pacing for the per-profile meta sections.
     log("> SECTION_GET meta for profiles 0-" + (PROFILE_COUNT - 1), "tx");
     for (let i = 0; i < PROFILE_COUNT && device; i++) {

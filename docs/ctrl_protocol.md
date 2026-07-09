@@ -70,6 +70,7 @@ Procedure index as defined in [hid.h](/src/headers/hid.h).
 | THUMBSTICK_SMOOTH_SAMPLES | 10
 | GYRO_ACCEL_CURVE          | 11
 | SCROLL_BUTTONS            | 12
+| ACTIVE_PROFILE            | 13
 
 `GYRO_ACCEL_CURVE` payload: preset byte is the mode (0 = off, 1 = linear ramp),
 followed by 6 value bytes: slow multiplier &times;10, fast multiplier &times;10,
@@ -84,6 +85,11 @@ thresholds, and stacks on top of `SENS_MOUSE`.
 stored configs mean built-in defaults (flick, 7 notches, 50-70 ms). A
 per-profile override lives in the profile meta section (see below) and wins
 over the global mode.
+
+`ACTIVE_PROFILE` is share-only: the preset byte of the `CONFIG_SHARE` is the
+index of the profile currently active on the controller. Besides answering
+`CONFIG_GET`, the firmware pushes it unsolicited whenever the user switches
+profiles on the controller.
 
 ### Section index
 | Key              | Index |

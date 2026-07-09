@@ -24,6 +24,9 @@ experimenting with custom configuration features over WebUSB. It exposes:
   override (Global / Single / Flick) stored in each profile's meta section —
   e.g. flick on the desktop profile but single trigger on an FPS profile
   where the buttons are rebound to grenades.
+- The active profile (`ACTIVE_PROFILE`, custom firmware feature): shown in
+  the connect panel and highlighted in the per-profile grid, updated live
+  when you switch profiles on the controller.
 
 All sliders have a paired number field for exact values; typed values may
 exceed the slider range up to the wire-format limits (25.5x multipliers,

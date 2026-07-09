@@ -246,8 +246,10 @@ void webusb_read() {
     }
 }
 
-void webusb_set_pending_config_share(bool value) {
-    webusb_pending_config_share = value;
+// Takes the config index to share (was bool, which collapsed every index to
+// 1 = PROTOCOL, so controller-side tuning echoed the wrong config).
+void webusb_set_pending_config_share(uint8_t index) {
+    webusb_pending_config_share = index;
 }
 
 // Gyro data stream for the local web tool (tools/ctrl-local).

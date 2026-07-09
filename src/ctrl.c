@@ -167,6 +167,11 @@ Ctrl ctrl_config_share(uint8_t index) {
             ctrl.payload[2 + i] = config_get_gyro_accel_value(i);
         }
     }
+    else if (index == ACTIVE_PROFILE) {
+        // Share-only: pushed unsolicited when the user switches profiles on
+        // the controller, so the app can track it live.
+        ctrl.payload[1] = config_get_profile();
+    }
     else if (index == SCROLL_BUTTONS) {
         // Getters resolve zeros to effective defaults, so the app always
         // sees the values actually in use.

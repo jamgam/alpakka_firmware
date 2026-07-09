@@ -52,6 +52,7 @@ typedef enum Ctrl_cfg_type_enum {
     THUMBSTICK_SMOOTH_SAMPLES,
     GYRO_ACCEL_CURVE,
     SCROLL_BUTTONS,
+    ACTIVE_PROFILE,
 } Ctrl_cfg_type;
 
 typedef enum CtrlSectionType_enum {

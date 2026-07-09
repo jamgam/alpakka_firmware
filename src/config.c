@@ -140,7 +140,7 @@ void config_write_init() {
         .align_gyro_1 = IMU_ALIGN_DEFAULT,
         .profile = 1,
         .protocol = 0,
-        .sens_mouse = 0,
+        .sens_mouse = 1,  // Mid preset (1.0x) active by default.
         .sens_touch = 1,
         .deadzone = 1,
         .vibration = 0,
@@ -178,9 +178,9 @@ void config_write_init() {
     config_cache.gyro_accel_values[3] = 0;
     config_cache.gyro_accel_values[4] = 30000 & 0xFF;  // Fast threshold 300 dps.
     config_cache.gyro_accel_values[5] = 30000 >> 8;
-    config_cache.sens_mouse_values[0] = 1.0,
-    config_cache.sens_mouse_values[1] = 1.5,
-    config_cache.sens_mouse_values[2] = 2.0,
+    config_cache.sens_mouse_values[0] = 0.9,
+    config_cache.sens_mouse_values[1] = 1.0,
+    config_cache.sens_mouse_values[2] = 1.1,
     config_cache.deadzone_values[0] = 0.08,
     config_cache.deadzone_values[1] = 0.12,
     config_cache.deadzone_values[2] = 0.20,
@@ -271,6 +271,7 @@ void config_set_profile(uint8_t profile) {
     if (profile == config_cache.profile) return;
     config_cache.profile = profile;
     config_cache_synced = false;
+    webusb_set_pending_config_share(ACTIVE_PROFILE);
 }
 
 uint8_t config_get_profile() {
