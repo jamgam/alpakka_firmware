@@ -106,7 +106,7 @@ Pin numbers from 200 to 215 are IO Expander 2, from pin 0 to pin 15.
     #define PIN_THUMBSTICK_RX PIN_VIRTUAL
     #define PIN_SELECT_1 PIN_VIRTUAL
     #define PIN_SELECT_2 15  // Physical microswitch; also driven by passthrough (share/capture).
-    #define PIN_DPAD_LEFT PIN_VIRTUAL
+    #define PIN_DPAD_LEFT 22  // Physical microswitch; also driven by passthrough (dpad left).
     #define PIN_DPAD_RIGHT 17  // Physical microswitch; also driven by passthrough (dpad right).
     #define PIN_DPAD_UP 16     // Physical microswitch; also driven by passthrough (dpad up).
     #define PIN_DPAD_DOWN PIN_VIRTUAL
