@@ -59,6 +59,8 @@ struct Profile_struct {
     Button r1;
     Button r2;
     Button r4;
+    // Physical modded buttons (Alpakka Lite only, see SECTION_EXTRA_BUTTONS).
+    Button extras[EXTRA_BUTTONS_COUNT];
     Thumbstick left_thumbstick;
     Thumbstick right_thumbstick;
     Dhat dhat;

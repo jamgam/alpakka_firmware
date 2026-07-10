@@ -162,13 +162,32 @@ static void profile_scroll_button(uint8_t pin, ScrollButton *btn, uint8_t *actio
     }
 }
 
+// Physical modded buttons, in the SECTION_EXTRA_BUTTONS wire order (left
+// column top to bottom, then right column top to bottom).
+static const uint8_t extra_button_pins[EXTRA_BUTTONS_COUNT] = {
+    PIN_DPAD_LEFT,    // Left 1.
+    PIN_SCROLL_DOWN,  // Left 2.
+    PIN_DPAD_UP,      // Left 3.
+    PIN_SELECT_2,     // Left 4.
+    PIN_SCROLL_UP,    // Right 1.
+    PIN_DPAD_RIGHT,   // Right 2.
+    PIN_START_2,      // Right 3.
+};
+#define EXTRA_SCROLL_DOWN_SLOT 1
+#define EXTRA_SCROLL_UP_SLOT 4
+
 // GP18/GP19 fire whatever the ctrl app has bound to the active profile's rotary
 // up/down slots (the Lite has no physical rotary, so those bindings are free to
 // repurpose and stay remappable in the app). Default binding is scroll up/down.
+// Skipped when the extra-buttons section diverted the switch to its own actions.
 static void profile_report_scroll_buttons(Profile *self) {
     Rotary *r = &self->rotary;
-    profile_scroll_button(PIN_SCROLL_UP,   &scroll_up,   r->actions[r->mode][ROTARY_UP]);
-    profile_scroll_button(PIN_SCROLL_DOWN, &scroll_down, r->actions[r->mode][ROTARY_DOWN]);
+    if (!self->extras[EXTRA_SCROLL_UP_SLOT].mode) {
+        profile_scroll_button(PIN_SCROLL_UP, &scroll_up, r->actions[r->mode][ROTARY_UP]);
+    }
+    if (!self->extras[EXTRA_SCROLL_DOWN_SLOT].mode) {
+        profile_scroll_button(PIN_SCROLL_DOWN, &scroll_down, r->actions[r->mode][ROTARY_DOWN]);
+    }
 }
 
 static void profile_scroll_buttons_init() {
@@ -215,6 +234,9 @@ void Profile__report(Profile *self) {
     self->gyro.report(&self->gyro);
     #ifdef DEVICE_ALPAKKA_LITE
         profile_report_scroll_buttons(self);
+        for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
+            self->extras[i].report(&self->extras[i]);
+        }
     #endif
 }
 
@@ -242,6 +264,11 @@ void Profile__reset(Profile *self) {
     self->left_thumbstick.reset(&self->left_thumbstick);
     self->right_thumbstick.reset(&self->right_thumbstick);
     self->gyro.reset(&self->gyro);
+    #ifdef DEVICE_ALPAKKA_LITE
+    for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
+        self->extras[i].reset(&self->extras[i]);
+    }
+    #endif
 }
 
 void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
@@ -264,6 +291,25 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     self->r2 =         Button_from_ctrl(PIN_R2,         profile->sections[SECTION_R2]);
     self->l4 =         Button_from_ctrl(PIN_L4,         profile->sections[SECTION_L4]);
     self->r4 =         Button_from_ctrl(PIN_R4,         profile->sections[SECTION_R4]);
+    #ifdef DEVICE_ALPAKKA_LITE
+    // Extra (modded) buttons: mode zero inherits the stock behavior of the
+    // switch; any other mode diverts the physical switch to its own actions,
+    // and the stock section falls back to passthrough (virtual) presses only.
+    CtrlExtraButtons extras = profile->sections[SECTION_EXTRA_BUTTONS].extra_buttons;
+    uint8_t no_actions[4] = {0,};
+    for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
+        CtrlExtraButton extra = extras.buttons[i];
+        uint8_t pin = extra.mode ? extra_button_pins[i] : PIN_NONE;
+        self->extras[i] = Button_(pin, extra.mode, extra.actions, no_actions, no_actions);
+    }
+    if (extras.buttons[0].mode) self->dpad_left.pin  = PIN_VIRTUAL;
+    if (extras.buttons[2].mode) self->dpad_up.pin    = PIN_VIRTUAL;
+    if (extras.buttons[3].mode) self->select_2.pin   = PIN_VIRTUAL;
+    if (extras.buttons[5].mode) self->dpad_right.pin = PIN_VIRTUAL;
+    if (extras.buttons[6].mode) self->start_2.pin    = PIN_VIRTUAL;
+    // Scroll switches (slots 1 and 4) are skipped in
+    // profile_report_scroll_buttons when diverted.
+    #endif
     // Rotary.
     CtrlRotary up = profile->sections[SECTION_ROTARY_UP].rotary;
     CtrlRotary down = profile->sections[SECTION_ROTARY_DOWN].rotary;

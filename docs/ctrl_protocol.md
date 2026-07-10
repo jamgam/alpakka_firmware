@@ -155,6 +155,7 @@ profiles on the controller.
 | MACRO_2          | 52
 | MACRO_3          | 53
 | MACRO_4          | 54
+| EXTRA_BUTTONS    | 62
 
 ### Section data
 Section structs as defined in [ctrl.h](/src/headers/ctrl.h).
@@ -163,6 +164,14 @@ The meta section (58 bytes) carries, after the 24-byte name and the
 control/version bytes, a `scroll_override` byte at offset 28: how the Alpakka
 Lite scroll buttons behave while this profile is active (0 = use the global
 `SCROLL_BUTTONS` config, 1 = single trigger, 2 = flick).
+
+The `EXTRA_BUTTONS` section (Alpakka Lite) holds the 7 physical modded
+buttons as 8-byte entries: mode byte (0 = inherit the stock behavior of the
+switch, otherwise ButtonMode bits), 4 action bytes, 3 reserved bytes. Entry
+order is physical: left column top to bottom (dpad left, scroll down, dpad
+up, select 2), then right column top to bottom (scroll up, dpad right,
+start 2). When an entry is active the physical switch fires its own actions
+and the stock section keeps working via Tegenaria passthrough only.
 
 ## Log message
 Message output by the firmware, as strings of arbitrary size.

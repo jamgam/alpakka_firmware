@@ -118,6 +118,8 @@ typedef enum CtrlSectionType_enum {
     SECTION_MACRO_2,
     SECTION_MACRO_3,
     SECTION_MACRO_4,
+    // Custom Alpakka Lite extension: bank of physical modded buttons.
+    SECTION_EXTRA_BUTTONS = 62,
 } CtrlSectionType;
 
 typedef struct _Ctrl {
@@ -245,6 +247,28 @@ typedef struct __packed _CtrlMacro {
     uint8_t _padding[2];
 } CtrlMacro;
 
+// Custom Alpakka Lite extension: the physical modded buttons (4 next to the
+// left bumper, 3 next to the right bumper). Mode zero (as read from profiles
+// saved before the section existed) inherits the stock behavior of the
+// switch (dpad/select/start section binding or scroll flick); any other mode
+// diverts the physical switch to its own actions, leaving the stock section
+// driven by passthrough only. Entry order matches physical placement: left
+// column top to bottom (dpad left, scroll down, dpad up, select 2), then
+// right column top to bottom (scroll up, dpad right, start 2).
+#define EXTRA_BUTTONS_COUNT 7
+
+typedef struct __packed _CtrlExtraButton {
+    uint8_t mode;  // 0 = inherit stock behavior, else ButtonMode bits.
+    uint8_t actions[4];
+    uint8_t _reserved[3];
+} CtrlExtraButton;
+
+typedef struct __packed _CtrlExtraButtons {
+    // Must be packed (58 bytes).
+    CtrlExtraButton buttons[EXTRA_BUTTONS_COUNT];
+    uint8_t _padding[2];
+} CtrlExtraButtons;
+
 typedef union _CtrlSection {
     CtrlProfileMeta meta;
     CtrlButton button;
@@ -255,6 +279,7 @@ typedef union _CtrlSection {
     CtrlGyro gyro;
     CtrlGyroAxis gyro_axis;
     CtrlMacro macro;
+    CtrlExtraButtons extra_buttons;
 } CtrlSection;
 
 typedef struct _CtrlProfile {
