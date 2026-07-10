@@ -167,11 +167,12 @@ Lite scroll buttons behave while this profile is active (0 = use the global
 
 The `EXTRA_BUTTONS` section (Alpakka Lite) holds the 7 physical modded
 buttons as 8-byte entries: mode byte (0 = inherit the stock behavior of the
-switch, otherwise ButtonMode bits), 4 action bytes, 3 reserved bytes. Entry
-order is physical: left column top to bottom (dpad left, scroll down, dpad
-up, select 2), then right column top to bottom (scroll up, dpad right,
-start 2). When an entry is active the physical switch fires its own actions
-and the stock section keeps working via Tegenaria passthrough only.
+switch, otherwise ButtonMode bits), 4 action bytes, 3 reserved bytes. Entries
+per column run bottom to top physically: left column (dpad left, scroll
+down, dpad up, select 2 = EL4 to EL1), then right column (scroll up, dpad
+right, start 2 = ER3 to ER1). When an entry is active the physical switch
+fires its own actions and the stock section keeps working via Tegenaria
+passthrough only.
 
 ## Log message
 Message output by the firmware, as strings of arbitrary size.

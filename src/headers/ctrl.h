@@ -252,9 +252,9 @@ typedef struct __packed _CtrlMacro {
 // saved before the section existed) inherits the stock behavior of the
 // switch (dpad/select/start section binding or scroll flick); any other mode
 // diverts the physical switch to its own actions, leaving the stock section
-// driven by passthrough only. Entry order matches physical placement: left
-// column top to bottom (dpad left, scroll down, dpad up, select 2), then
-// right column top to bottom (scroll up, dpad right, start 2).
+// driven by passthrough only. Entries per column run bottom to top
+// physically: left column (dpad left, scroll down, dpad up, select 2 = EL4
+// to EL1), then right column (scroll up, dpad right, start 2 = ER3 to ER1).
 #define EXTRA_BUTTONS_COUNT 7
 
 typedef struct __packed _CtrlExtraButton {

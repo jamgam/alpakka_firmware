@@ -165,13 +165,13 @@ static void profile_scroll_button(uint8_t pin, ScrollButton *btn, uint8_t *actio
 // Physical modded buttons, in the SECTION_EXTRA_BUTTONS wire order (left
 // column top to bottom, then right column top to bottom).
 static const uint8_t extra_button_pins[EXTRA_BUTTONS_COUNT] = {
-    PIN_DPAD_LEFT,    // Left 1.
-    PIN_SCROLL_DOWN,  // Left 2.
-    PIN_DPAD_UP,      // Left 3.
-    PIN_SELECT_2,     // Left 4.
-    PIN_SCROLL_UP,    // Right 1.
-    PIN_DPAD_RIGHT,   // Right 2.
-    PIN_START_2,      // Right 3.
+    PIN_DPAD_LEFT,    // EL4 (bottom left).
+    PIN_SCROLL_DOWN,  // EL3.
+    PIN_DPAD_UP,      // EL2.
+    PIN_SELECT_2,     // EL1 (top left).
+    PIN_SCROLL_UP,    // ER3 (bottom right).
+    PIN_DPAD_RIGHT,   // ER2.
+    PIN_START_2,      // ER1 (top right).
 };
 #define EXTRA_SCROLL_DOWN_SLOT 1
 #define EXTRA_SCROLL_UP_SLOT 4
