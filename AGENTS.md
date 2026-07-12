@@ -1,0 +1,20 @@
+# Agent notes
+
+The repo docs are the source of truth: read `readme.md` first (build/flash
+commands, compilation targets) and the design docs in `docs/`
+(`ctrl_protocol.md`, `button_logic.md`, `profile_lifecycle.md`). Add durable
+project knowledge to the readme or `docs/`, not to this file — keep this file
+limited to workflow hints that don't belong in user-facing docs.
+
+- This firmware pairs with the Ctrl web app fork, which is usually also
+  checked out on the same machine (directory name `ctrl-app`). Locate it or
+  ask for its path before making protocol changes.
+- Protocol changes must land in lockstep across both repos — see the "Ctrl
+  protocol" section of the readme for the exact files, and update
+  `docs/ctrl_protocol.md` in the same change. Never change an enum index on
+  one side only.
+- `deps/` and `build/` are vendored/generated — never edit them.
+- Verify changes with `DEVICE=alpakka_lite make` (or `make rebuild` for
+  incremental builds). Flashing and runtime behavior need real hardware
+  (`make load`, `make session`) — say so instead of guessing when a change
+  can only be verified on-device.
