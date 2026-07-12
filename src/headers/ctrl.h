@@ -120,6 +120,8 @@ typedef enum CtrlSectionType_enum {
     SECTION_MACRO_4,
     // Custom Alpakka Lite extension: bank of physical modded buttons.
     SECTION_EXTRA_BUTTONS = 62,
+    // Hold/double action groups for the extra buttons (companion section).
+    SECTION_EXTRA_BUTTONS_AUX = 63,
 } CtrlSectionType;
 
 typedef struct _Ctrl {
@@ -272,6 +274,19 @@ typedef struct __packed _CtrlExtraButtons {
     uint8_t _padding[2];
 } CtrlExtraButtons;
 
+typedef struct __packed _CtrlExtraButtonAux {
+    uint8_t actions_secondary[4];  // Hold actions.
+    uint8_t actions_terciary[4];   // Double press actions.
+} CtrlExtraButtonAux;
+
+typedef struct __packed _CtrlExtraButtonsAux {
+    // Must be packed (58 bytes). Companion to CtrlExtraButtons: hold/double
+    // action groups per extra button, same slot order. All-zero for profiles
+    // saved before this section existed (press-only bindings).
+    CtrlExtraButtonAux buttons[EXTRA_BUTTONS_COUNT];
+    uint8_t _padding[2];
+} CtrlExtraButtonsAux;
+
 typedef union _CtrlSection {
     CtrlProfileMeta meta;
     CtrlButton button;
@@ -283,6 +298,7 @@ typedef union _CtrlSection {
     CtrlGyroAxis gyro_axis;
     CtrlMacro macro;
     CtrlExtraButtons extra_buttons;
+    CtrlExtraButtonsAux extra_buttons_aux;
 } CtrlSection;
 
 typedef struct _CtrlProfile {

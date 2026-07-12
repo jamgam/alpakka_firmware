@@ -156,6 +156,7 @@ profiles on the controller.
 | MACRO_3          | 53
 | MACRO_4          | 54
 | EXTRA_BUTTONS    | 62
+| EXTRA_BUTTONS_AUX | 63
 
 ### Section data
 Section structs as defined in [ctrl.h](/src/headers/ctrl.h).
@@ -173,6 +174,14 @@ down, dpad up, select 2 = EL4 to EL1), then right column (scroll up, dpad
 right, start 2 = ER3 to ER1). When an entry is active the physical switch
 fires its own actions and the stock section keeps working via Tegenaria
 passthrough only.
+
+The `EXTRA_BUTTONS_AUX` section (Alpakka Lite) is the companion to
+`EXTRA_BUTTONS`: 8-byte entries in the same slot order, holding the
+secondary (hold) and terciary (double press) action groups, 4 bytes each.
+Together with the ButtonMode bits in the `EXTRA_BUTTONS` mode byte this
+gives extra buttons the same behaviors as regular buttons (hold, double,
+immediate, long, sticky). All-zero in profiles saved before the section
+existed, which reads back as plain press-only bindings.
 
 ## Log message
 Message output by the firmware, as strings of arbitrary size.

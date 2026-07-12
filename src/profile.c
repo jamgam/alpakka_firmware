@@ -295,12 +295,18 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     // Extra (modded) buttons: mode zero inherits the stock behavior of the
     // switch; any other mode diverts the physical switch to its own actions,
     // and the stock section falls back to passthrough (virtual) presses only.
+    // The mode byte carries ButtonMode bits and the hold/double action groups
+    // live in the companion SECTION_EXTRA_BUTTONS_AUX section, so the extras
+    // support the full regular button behaviors (hold, double, long, sticky).
     CtrlExtraButtons extras = profile->sections[SECTION_EXTRA_BUTTONS].extra_buttons;
-    uint8_t no_actions[4] = {0,};
+    CtrlExtraButtonsAux extras_aux = profile->sections[SECTION_EXTRA_BUTTONS_AUX].extra_buttons_aux;
     for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
         CtrlExtraButton extra = extras.buttons[i];
+        CtrlExtraButtonAux aux = extras_aux.buttons[i];
         uint8_t pin = extra.mode ? extra_button_pins[i] : PIN_NONE;
-        self->extras[i] = Button_(pin, extra.mode, extra.actions, no_actions, no_actions);
+        self->extras[i] = Button_(
+            pin, extra.mode, extra.actions,
+            aux.actions_secondary, aux.actions_terciary);
     }
     if (extras.buttons[0].mode) self->dpad_left.pin  = PIN_VIRTUAL;
     if (extras.buttons[2].mode) self->dpad_up.pin    = PIN_VIRTUAL;
