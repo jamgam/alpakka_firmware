@@ -4,6 +4,22 @@
 ## Project links
 - [Alpakka Lite Docs](https://github.com/steviegalluscio/alpakka-lite).
 - [Alpakka Lite Firmware](https://github.com/steviegalluscio/alpakka_firmware/tree/alpakka-lite). _(you are here)_
+- [Ctrl app (jamgam fork)](https://github.com/jamgam/ctrl-app) — web
+  configuration app with pages for this firmware's custom features.
+
+## Ctrl protocol
+The controller talks to the Ctrl web app over WebUSB. The spec at
+[docs/ctrl_protocol.md](docs/ctrl_protocol.md) is the source of truth for
+message framing, config/section indexes, and payload layouts.
+
+- Firmware side: `src/headers/ctrl.h`, `src/headers/hid.h`, `src/ctrl.c`,
+  `src/webusb.c`.
+- App side (in the [ctrl-app fork](https://github.com/jamgam/ctrl-app)):
+  `src/lib/ctrl.ts` mirrors the enums, `src/services/webusb.ts` handles
+  transport.
+
+When changing the protocol, update the spec and both implementations in
+lockstep — the enum indexes must stay byte-for-byte identical.
 
 ## Supported developer operative systems
 - GNU/Linux (and MacOS) - See [Development in Linux](https://inputlabs.io/devices/alpakka/manual/dev_unix).
