@@ -79,6 +79,10 @@ then slow and fast thresholds as uint16 little-endian in dps &times;100
 interpolated between slow and fast as the angular speed moves between the two
 thresholds, and stacks on top of `SENS_MOUSE`.
 
+`SENS_MOUSE` payload: preset byte is the active preset index (0~2), followed
+by the three preset multipliers &times;10 (1 byte each). The app displays the
+multipliers as DPI (&times;800). Defaults are 1.0/1.5/2.0 with 1.0 active.
+
 `SCROLL_BUTTONS` payload (Alpakka Lite): preset byte is the global mode
 (0 = flick, 1 = single trigger), followed by 3 value bytes: notches per flick
 (1-24), flick total duration min and max in ms (1 byte each). Zero bytes in
