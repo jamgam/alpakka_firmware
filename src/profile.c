@@ -351,13 +351,33 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         ctrl_gyro.space,
         ctrl_gyro.engage
     );
+    // Real-world sensitivity: derive the X/Y sens from RWS and the game's
+    // mouse counts per 360 degrees, so that counts emitted per physical
+    // rotation match RWS x counts-per-360. Counts emitted per degree at
+    // sens 1.0 are tick_rate x raw-units-per-dps x base sensitivity (see
+    // Gyro__report_incremental); exact only at mouse sens preset 1.0x
+    // (800 DPI), above the low-speed smoothing knee (hssnf), and with the
+    // accel curve off.
+    uint32_t rws_counts_per_360 =
+        ctrl_gyro.rws_counts_per_360[0] |
+        (ctrl_gyro.rws_counts_per_360[1] << 8) |
+        (ctrl_gyro.rws_counts_per_360[2] << 16) |
+        ((uint32_t)ctrl_gyro.rws_counts_per_360[3] << 24);
+    bool rws = ctrl_gyro.rws_enabled && rws_counts_per_360 > 0;
+    float sens_x = (ctrl_gyro_x.sens ?: 100.0f) / 100.0f;
+    float sens_y = (ctrl_gyro_y.sens ?: 100.0f) / 100.0f;
+    if (rws) {
+        float counts_per_degree = CFG_TICK_FREQUENCY * GYRO_RAW_PER_DPS * CFG_GYRO_SENSITIVITY;
+        sens_x = (ctrl_gyro.rws_x * CTRL_GYRO_RWS_FACTOR) * rws_counts_per_360 / (360 * counts_per_degree);
+        sens_y = (ctrl_gyro.rws_y * CTRL_GYRO_RWS_FACTOR) * rws_counts_per_360 / (360 * counts_per_degree);
+    }
     self->gyro.config_x(
         &(self->gyro),
         (int8_t)ctrl_gyro_x.angle_min,
         (int8_t)ctrl_gyro_x.angle_max,
         ctrl_gyro_x.actions_neg,
         ctrl_gyro_x.actions_pos,
-        (ctrl_gyro_x.sens ?: 100.0f) / 100.0f
+        sens_x
     );
     self->gyro.config_y(
         &(self->gyro),
@@ -365,7 +385,7 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         (int8_t)ctrl_gyro_y.angle_max,
         ctrl_gyro_y.actions_neg,
         ctrl_gyro_y.actions_pos,
-        (ctrl_gyro_y.sens ?: 100.0f) / 100.0f
+        sens_y
     );
     self->gyro.config_z(
         &(self->gyro),

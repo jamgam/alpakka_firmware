@@ -12,6 +12,7 @@
 #define CTRL_STICK_SENS_AXIS_FACTOR 0.05
 #define CTRL_STICK_RWS_FACTOR 0.05
 #define CTRL_STICK_FLICK_TIME_FACTOR 5
+#define CTRL_GYRO_RWS_FACTOR 0.05
 
 typedef enum _Ctrl_protocol_flags {
     CTRL_FLAG_NONE = 1,
@@ -231,7 +232,16 @@ typedef struct __packed _CtrlGyro {
     // GyroSpace. Zero is local space, preserving profiles saved before this
     // field was introduced.
     uint8_t space;
-    uint8_t _padding[55];
+    // Real-world sensitivity (1 RWS = one physical controller rotation is one
+    // full in-game turn). When enabled, the X/Y incremental sensitivities are
+    // derived on-device from RWS and the game's mouse counts per 360 degrees,
+    // replacing the per-axis sens percent (Z keeps the percent). Profiles
+    // saved before these fields existed read rws_enabled as zero.
+    uint8_t rws_enabled;
+    uint8_t rws_x;  // RWS, in CTRL_GYRO_RWS_FACTOR steps (horizontal).
+    uint8_t rws_y;  // RWS, in CTRL_GYRO_RWS_FACTOR steps (vertical).
+    uint8_t rws_counts_per_360[4];  // uint32 little-endian.
+    uint8_t _padding[48];
 } CtrlGyro;
 
 typedef struct __packed _CtrlGyroAxis {

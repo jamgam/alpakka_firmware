@@ -18,8 +18,6 @@
 double sensitivity_multiplier;
 
 // Gyro acceleration curve (speed-dependent sensitivity).
-// Raw gyro readings are normalized to the IMU0 range: +-32768 == +-500 dps.
-#define GYRO_RAW_PER_DPS (32768.0 / 500)
 static bool accel_curve_enabled = false;
 static double accel_curve_slow = 1;  // Multiplier at/below the slow threshold.
 static double accel_curve_fast = 1;  // Multiplier at/above the fast threshold.

@@ -3,6 +3,9 @@
 
 #pragma once
 
+// Raw gyro readings are normalized to the IMU0 range: +-32768 == +-500 dps.
+#define GYRO_RAW_PER_DPS (32768.0 / 500)
+
 typedef enum GyroMode_enum {
     GYRO_MODE_OFF,
     GYRO_MODE_ALWAYS_ON,

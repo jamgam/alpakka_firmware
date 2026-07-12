@@ -304,10 +304,24 @@ which is Local space.
 | 0 | Mode | `GYRO_MODE_*` |
 | 1 | Engage | Pin |
 | 2 | Space | 0 = Local, 1 = World (turn), 2 = Player (turn) |
+| 3 | RWS enabled | 0 = per-axis sens percent (legacy), 1 = RWS |
+| 4 | RWS horizontal | RWS ×20 (0.05 steps) |
+| 5 | RWS vertical | RWS ×20 (0.05 steps) |
+| 6~9 | Counts per 360° | uint32 little-endian |
 
 World and Player use the accelerometer-derived gravity direction. World maps
 both mouse axes to gravity-defined axes; Player keeps local pitch and combines
 local yaw/roll with gravity determining the turn direction.
+
+Real-world sensitivity (RWS): 1 RWS means one physical controller rotation is
+one full in-game turn. When byte 3 is set (and counts per 360° is non-zero),
+the firmware derives the X/Y incremental sensitivities on-device from RWS and
+the game's mouse counts per 360°; the conversion depends on the build-time
+tick frequency, so it cannot be done app-side. The gyro axis sens percent is
+then ignored for X and Y (Z keeps the percent). RWS is exact at the global
+mouse sens preset 1.0&times; (800 DPI), above the low-speed smoothing knee,
+and with the gyro acceleration curve off. All-zero bytes (profiles saved
+before these fields existed) keep the legacy behavior.
 
 ## Profile OVERWRITE message
 Replaces a controller profile with a profile from another slot or default profile.
