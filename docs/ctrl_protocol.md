@@ -284,6 +284,22 @@ Direction: `Controller` -> `App`
 | Version | Device Id | Message type   | Payload size | Payload       | Payload       | Payload
 |         |           | SECTION_SHARE  | 58           | PROFILE INDEX | SECTION INDEX | SECTION DATA
 
+### Gyro settings section data
+
+`GYRO_SETTINGS` section data reserves byte 2 for the incremental gyro
+coordinate space. Existing profiles have zero in this formerly padding byte,
+which is Local space.
+
+| Section-data byte | Field | Values |
+| - | - | - |
+| 0 | Mode | `GYRO_MODE_*` |
+| 1 | Engage | Pin |
+| 2 | Space | 0 = Local, 1 = World (turn), 2 = Player (turn) |
+
+World and Player use the accelerometer-derived gravity direction. World maps
+both mouse axes to gravity-defined axes; Player keeps local pitch and combines
+local yaw/roll with gravity determining the turn direction.
+
 ## Profile OVERWRITE message
 Replaces a controller profile with a profile from another slot or default profile.
 

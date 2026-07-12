@@ -342,6 +342,7 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     CtrlGyroAxis ctrl_gyro_z = profile->sections[SECTION_GYRO_Z].gyro_axis;
     self->gyro = Gyro_(
         ctrl_gyro.mode,
+        ctrl_gyro.space,
         ctrl_gyro.engage
     );
     self->gyro.config_x(

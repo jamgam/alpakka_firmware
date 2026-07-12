@@ -11,6 +11,13 @@ typedef enum GyroMode_enum {
     GYRO_MODE_AXIS_ABSOLUTE,
 } GyroMode;
 
+// Coordinate space used to turn angular velocity into incremental mouse input.
+typedef enum GyroSpace_enum {
+    GYRO_SPACE_LOCAL,
+    GYRO_SPACE_WORLD_TURN,
+    GYRO_SPACE_PLAYER_TURN,
+} GyroSpace;
+
 typedef struct Gyro_struct Gyro;
 struct Gyro_struct {
     bool (*is_engaged) (Gyro *self);
@@ -22,6 +29,7 @@ struct Gyro_struct {
     void (*config_y) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens);
     void (*config_z) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens);
     GyroMode mode;
+    GyroSpace space;
     uint8_t engage;
     Button engage_button;
     double absolute_x_min;
@@ -49,6 +57,7 @@ struct Gyro_struct {
 
 Gyro Gyro_ (
     GyroMode mode,
+    GyroSpace space,
     uint8_t engage
 );
 

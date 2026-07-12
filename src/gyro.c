@@ -32,6 +32,26 @@ Vector world_fw;
 Vector world_right;
 Vector accel_smooth;
 
+static double vector_dot_product(Vector a, Vector b) {
+    return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
+}
+
+// Return the controller's gravity-derived up direction in body space. This is
+// deliberately only used by the world/player incremental modes; local mode
+// remains the exact direct-axis mapping it has always been.
+static Vector gyro_read_up() {
+    Vector accel = imu_read_accel();
+    accel.x /= -BIT_14;
+    accel.y /= -BIT_14;
+    accel.z /= -BIT_14;
+    // imu_read_accel() retains its historical accelerometer convention. Map
+    // that convention into the calibrated gyro body axes (X=yaw, Y=pitch,
+    // Z=roll) before using gravity to project gyro angular velocity.
+    accel = (Vector){-accel.z, accel.x, accel.y};
+    accel_smooth = vector_smooth(accel_smooth, accel, CFG_ACCEL_CORRECTION_SMOOTH);
+    return vector_invert(vector_normalize(accel_smooth));
+}
+
 void gyro_update_sensitivity() {
     uint8_t preset = config_get_mouse_sens_preset();
     sensitivity_multiplier = config_get_mouse_sens_value(preset);
@@ -189,11 +209,39 @@ void Gyro__report_absolute(Gyro *self) {
 void Gyro__report_incremental(Gyro *self) {
      // Read gyro values.
     Vector imu_gyro = imu_read_gyro();
+    // Acceleration is based on the physical angular-speed magnitude, before
+    // a coordinate-space transform intentionally discards or combines axes.
     double speed = sqrt(
         (imu_gyro.x * imu_gyro.x) +
         (imu_gyro.y * imu_gyro.y) +
         (imu_gyro.z * imu_gyro.z)
     );
+    if (self->space == GYRO_SPACE_WORLD_TURN || self->space == GYRO_SPACE_PLAYER_TURN) {
+        Vector up = gyro_read_up();
+        // The calibrated body axes are X=yaw, Y=pitch, Z=roll.
+        double world_yaw =
+            -((imu_gyro.x * up.x) +
+            (imu_gyro.z * up.z));
+        if (self->space == GYRO_SPACE_WORLD_TURN) {
+            // Project the local pitch axis onto the gravity-horizontal plane.
+            // Fade it out near the singularity where the controller is on its
+            // side, as recommended by GyroWiki's world-space implementation.
+            double side_reduction = constrain((max(fabs(up.x), fabs(up.z)) - 0.125) / 0.125, 0, 1);
+            Vector pitch = (Vector){-up.x * up.y, 1 - (up.y * up.y), -up.z * up.y};
+            double pitch_length = sqrt(vector_dot_product(pitch, pitch));
+            imu_gyro.x = -vector_dot_product(imu_gyro, up);
+            imu_gyro.y = pitch_length > 0 ?
+                side_reduction * vector_dot_product(imu_gyro, pitch) / pitch_length : 0;
+        } else {
+            // Player space keeps local pitch, while combining local yaw and
+            // roll. Gravity chooses the turn direction and smoothly limits
+            // it near the inversion boundary.
+            double yaw_roll_length = sqrt(
+                (imu_gyro.x * imu_gyro.x) + (imu_gyro.z * imu_gyro.z)
+            );
+            imu_gyro.x = sign(world_yaw) * min(fabs(world_yaw) * 1.41, yaw_roll_length);
+        }
+    }
     double accel_mult = gyro_accel_curve(speed);
     double x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier * accel_mult;
     double y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier * accel_mult;
@@ -287,6 +335,7 @@ void Gyro__config_z(Gyro *self, double min, double max, Actions neg, Actions pos
 
 Gyro Gyro_ (
     GyroMode mode,
+    GyroSpace space,
     uint8_t engage
 ) {
     Gyro gyro;
@@ -299,6 +348,7 @@ Gyro Gyro_ (
     gyro.config_y = Gyro__config_y;
     gyro.config_z = Gyro__config_z;
     gyro.mode = mode;
+    gyro.space = space <= GYRO_SPACE_PLAYER_TURN ? space : GYRO_SPACE_LOCAL;
     #ifdef DEVICE_ALPAKKA_LITE
         if (engage == ALPAKKA_V1_CTRL_PIN_HEXAGON) engage = PIN_TOUCH_IN;
     #endif

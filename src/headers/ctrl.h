@@ -226,7 +226,10 @@ typedef struct __packed _CtrlGyro {
     // Must be packed (58 bytes).
     uint8_t mode;
     uint8_t engage;
-    uint8_t _padding[56];
+    // GyroSpace. Zero is local space, preserving profiles saved before this
+    // field was introduced.
+    uint8_t space;
+    uint8_t _padding[55];
 } CtrlGyro;
 
 typedef struct __packed _CtrlGyroAxis {
