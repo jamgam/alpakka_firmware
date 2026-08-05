@@ -62,6 +62,34 @@ DEVICE=alpakka_lite BOARD=pico2 make
 Run `make clean` when switching boards, since the chip/platform is cached in
 the `build/` directory.
 
+## Archiving builds
+`build/alpakka.uf2` is overwritten by every build, so any build worth keeping
+(anything flashed to hardware) is archived in `/home/bryan/alpakka-lite-firmware-builds`
+before the next build clobbers it. That directory is the revert path: to go
+back to an earlier firmware, put the controller in bootsel mode and copy the
+archived `.uf2` over.
+
+Name archived builds:
+```
+alpakka_lite_<tick>hz_<chip>_<YYYYMMDD>_<commit>[-dirty]_<label>.uf2
+```
+- `<chip>`: `rp2040` (default board) or `rp2350` (`BOARD=pico2`).
+- `<commit>`: short SHA the build came from, with `-dirty` appended when the
+  working tree had uncommitted changes.
+- `<label>`: short tag for what is being tried, e.g. `gyrostick`.
+
+Alongside each `.uf2`, write:
+- `<same-name>.txt`: build command, device, board, tick rate, branch, commit,
+  and a summary of what the build contains.
+- `<same-name>.patch`: `git diff` output, for `-dirty` builds only. The SHA
+  alone cannot reproduce a dirty build; the patch can (`git apply`).
+- `<same-name>.ctrl-app.patch`: the same for the Ctrl app repo, when the build
+  contains a protocol change.
+
+A build carrying a protocol change only works with the matching app build, so
+record the app commit in the `.txt` — reverting firmware then also means
+reverting the app.
+
 ## Development commands
 - `DEVICE=<device> make`: Build compilation environment and build executables.
 - `make rebuild`: Build executables again using cache (faster).
