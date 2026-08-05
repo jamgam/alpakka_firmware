@@ -241,7 +241,11 @@ typedef struct __packed _CtrlGyro {
     uint8_t rws_x;  // RWS, in CTRL_GYRO_RWS_FACTOR steps (horizontal).
     uint8_t rws_y;  // RWS, in CTRL_GYRO_RWS_FACTOR steps (vertical).
     uint8_t rws_counts_per_360[4];  // uint32 little-endian.
-    uint8_t _padding[48];
+    // Low-speed smoothing knee (hssnf) applied to the incremental mouse
+    // output. Zero is off, so profiles saved before this field existed (and
+    // firmware defaults) come up with the knee disabled.
+    uint8_t smoothing;
+    uint8_t _padding[47];
 } CtrlGyro;
 
 typedef struct __packed _CtrlGyroAxis {

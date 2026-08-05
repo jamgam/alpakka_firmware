@@ -31,11 +31,13 @@ struct Gyro_struct {
     void (*report_incremental) (Gyro *self);
     void (*report_absolute) (Gyro *self);
     void (*reset) (Gyro *self);
-    void (*config_x) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens);
-    void (*config_y) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens);
-    void (*config_z) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens);
+    void (*config_x) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens);
+    void (*config_y) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens);
+    void (*config_z) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens);
     GyroMode mode;
     GyroSpace space;
+    // Low-speed smoothing knee (hssnf) on the incremental mouse output.
+    bool smoothing;
     uint8_t engage;
     Button engage_button;
     double absolute_x_min;
@@ -59,12 +61,19 @@ struct Gyro_struct {
     float sens_x;
     float sens_y;
     float sens_z;
+    // Gamepad axis (stick) output scale. Kept separate from sens_* because
+    // those may be derived from RWS, which is a mouse-counts quantity.
+    float stick_sens_x;
+    float stick_sens_y;
+    float stick_sens_z;
 };
 
 Gyro Gyro_ (
     GyroMode mode,
     GyroSpace space,
+    bool smoothing,
     uint8_t engage
 );
 
 void gyro_update_sensitivity();
+void gyro_invert_x_set(bool inverted);

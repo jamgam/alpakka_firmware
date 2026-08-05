@@ -55,6 +55,15 @@ GYRO_STREAM | 13
 ### Procedure index
 Procedure index as defined in [hid.h](/src/headers/hid.h).
 
+Custom procedures added by this firmware (mirrored in the app's `hid.ts`):
+
+| Key                    | Index           | Notes |
+| -                      | -               | -     |
+| PROC_GYRO_INVERT_X     | PROC_INDEX + 44 | Bindable: invert the gyro X (yaw) mouse output while held, to keep tracking past the wrist's range of motion by reversing the controller. Cleared on release and on profile reset. |
+| PROC_GYRO_STREAM_START | PROC_INDEX + 50 | Start the untimed gyro stream (see the Gyro STREAM message). |
+| PROC_GYRO_STREAM_STOP  | PROC_INDEX + 51 | Stop the untimed gyro stream. |
+| PROC_GYRO_RECORD       | PROC_INDEX + 52 | Bindable: toggle a timed gyro recording (see the Gyro STREAM message). |
+
 ### Config index
 | Key                       | Index |
 | -                         | -     |
@@ -312,6 +321,7 @@ which is Local space.
 | 4 | RWS horizontal | RWS ×20 (0.05 steps) |
 | 5 | RWS vertical | RWS ×20 (0.05 steps) |
 | 6~9 | Counts per 360° | uint32 little-endian |
+| 10 | Smoothing | 0 = low-speed smoothing knee off, 1 = on |
 
 World and Player use the accelerometer-derived gravity direction. World maps
 both mouse axes to gravity-defined axes; Player keeps local pitch and combines
@@ -326,6 +336,24 @@ then ignored for X and Y (Z keeps the percent). RWS is exact at the global
 mouse sens preset 1.0&times; (800 DPI), above the low-speed smoothing knee,
 and with the gyro acceleration curve off. All-zero bytes (profiles saved
 before these fields existed) keep the legacy behavior.
+
+Smoothing (byte 10) toggles the low-speed smoothing knee (`hssnf`) on the
+incremental mouse output: below the knee, slow rotations are scaled down, which
+suppresses gyro noise but costs precision when aiming slowly. It was previously
+always on and unconditional; zero now means off, so profiles saved before this
+field existed come up with the knee disabled. It applies only to axes mapped to
+mouse movement, not to gamepad axes.
+
+### Gyro axes mapped to gamepad axes
+
+A gyro axis in an incremental mode (any mode other than `AXIS_ABSOLUTE`) can
+be assigned a gamepad axis action, for games without mouse input. The stick
+deflection is the angular speed as a fraction of
+`CFG_GYRO_STICK_FULL_SCALE_DPS`, scaled by the axis sens percent — derived
+from the angular speed rather than the mouse delta, so it does not depend on
+the mouse DPI preset or the build's tick frequency. RWS and the gyro
+acceleration curve are mouse-count quantities and do not apply; the per-axis
+sens percent is used even when RWS is enabled.
 
 ## Profile OVERWRITE message
 Replaces a controller profile with a profile from another slot or default profile.
@@ -342,8 +370,10 @@ Direction: `App` -> `Controller`
 **Profile From:** The profile index to be used as data source. Positive values (1, 12) to use another profile from memory as is. Negative values (-1 to -9) to use profile built-in defaults.
 
 ## Gyro STREAM message
-Batched gyro samples for the local web tool (recording). Enabled and disabled
-with the `PROC_GYRO_STREAM_START` / `PROC_GYRO_STREAM_STOP` procedures.
+Batched gyro samples for recording. Enabled and disabled with the
+`PROC_GYRO_STREAM_START` / `PROC_GYRO_STREAM_STOP` procedures (untimed, used
+by the local web tool), or toggled with `PROC_GYRO_RECORD` (timed recording,
+see below).
 
 Direction: `Controller` -> `App`
 
@@ -357,6 +387,23 @@ Each sample is 7 bytes: uint16 angular speed (dps ×10), uint8 acceleration
 curve multiplier (×10), int16 mouse output x (×100), int16 mouse output y
 (×100). Up to 7 samples per packet, one sample per gyro tick while the gyro
 is engaged.
+
+### Timed gyro recordings (`PROC_GYRO_RECORD`)
+
+`PROC_GYRO_RECORD` (`PROC_INDEX + 52`) is a bindable action: assigning it to
+a button lets a recording be toggled from the controller. It starts the gyro
+stream, auto-stops it after 60 seconds (or when triggered again earlier), and
+brackets the session with marker packets so the app can capture recordings it
+did not initiate. The app's Record button sends the same procedure.
+
+Markers are `GYRO_STREAM` packets whose sample count byte is a reserved
+value: `0xFF` means recording started (byte 9 is the recording duration in
+seconds), `0xFE` means recording stopped. Consumers of the plain stream must
+ignore packets with a sample count above 7.
+
+Recordings exported from `tools/ctrl-local` (Export CSV) can be analyzed
+offline with `tools/gyro_flick_analysis.py`, which characterizes post-flick
+jitter and suggests dampening parameters (stdlib-only, see its docstring).
 
 ## Example of config interchange
 ```mermaid

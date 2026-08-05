@@ -53,6 +53,10 @@
 #define CFG_GYRO_SENSITIVITY_Y  (CFG_GYRO_SENSITIVITY * 1)
 #define CFG_GYRO_SENSITIVITY_Z  (CFG_GYRO_SENSITIVITY * 1)
 
+// Angular speed (in dps) that deflects a gamepad axis to full scale when a
+// gyro axis is mapped to one in an incremental mode, at 100% axis sens.
+#define CFG_GYRO_STICK_FULL_SCALE_DPS 180.0
+
 #define CFG_MOUSE_WHEEL_DEBOUNCE 1000
 #define CFG_ACCEL_CORRECTION_SMOOTH 50  // Number of averaged samples for the correction vector.
 #define CFG_ACCEL_CORRECTION_RATE 0.0007  // How fast the correction is applied.

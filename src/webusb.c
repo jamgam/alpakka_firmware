@@ -28,6 +28,8 @@ static bool webusb_pending_status_share = false;
 static uint8_t webusb_pending_config_share = 0;
 static uint8_t webusb_pending_profile_share = 0;
 static uint8_t webusb_pending_section_share = 0;
+static uint8_t webusb_pending_gyro_record_marker = 0;  // GYRO_RECORD_MARKER_* or 0.
+static uint32_t gyro_record_deadline = 0;  // time_us_32 to auto-stop, 0 = no timed recording.
 
 void webusb_flush_force() {
     uint16_t i = 0;
@@ -76,13 +78,18 @@ bool webusb_transfer(Ctrl ctrl) {
 }
 
 bool webusb_flush() {
+    // Auto-stop timed gyro recordings (see webusb_gyro_record_toggle).
+    if (gyro_record_deadline && (int32_t)(time_us_32() - gyro_record_deadline) >= 0) {
+        webusb_gyro_record_toggle();
+    }
     // Check if there is anything to flush.
     if (
         webusb_ptr_in == 0 &&
         !webusb_pending_status_share &&
         !webusb_pending_config_share &&
         !webusb_pending_profile_share &&
-        !webusb_pending_section_share
+        !webusb_pending_section_share &&
+        !webusb_pending_gyro_record_marker
     ) {
         return true;
     }
@@ -109,6 +116,19 @@ bool webusb_flush() {
             webusb_pending_profile_share = 0;
             webusb_pending_section_share = 0;
         }
+    } else if (webusb_pending_gyro_record_marker) {
+        ctrl = (Ctrl){
+            .protocol_flags = CTRL_FLAG_NONE,
+            .device_id = ALPAKKA,
+            .message_type = GYRO_STREAM,
+            .len = 6,
+        };
+        uint32_t now = time_us_32();
+        memcpy(ctrl.payload, &now, 4);
+        ctrl.payload[4] = webusb_pending_gyro_record_marker;
+        ctrl.payload[5] = GYRO_RECORD_SECONDS;
+        bool sent = webusb_transfer(ctrl);
+        if (sent) webusb_pending_gyro_record_marker = 0;
     } else {
         // Pace log packets: at full 1000hz tick rate the tail bytes of
         // back-to-back log transfers get corrupted (observed on RP2350), and
@@ -173,6 +193,7 @@ void webusb_handle_proc(uint8_t proc) {
     else if (proc == PROC_RESET_PROFILES) config_reset_profiles();
     else if (proc == PROC_GYRO_STREAM_START) webusb_set_gyro_stream(true);
     else if (proc == PROC_GYRO_STREAM_STOP) webusb_set_gyro_stream(false);
+    else if (proc == PROC_GYRO_RECORD) webusb_gyro_record_toggle();
 }
 
 void webusb_handle_config_get(Ctrl_cfg_type key) {
@@ -267,7 +288,30 @@ static uint8_t gyro_stream_samples = 0;
 void webusb_set_gyro_stream(bool enabled) {
     gyro_stream_enabled = enabled;
     gyro_stream_samples = 0;
+    gyro_record_deadline = 0;
     info("WebUSB: Gyro stream %s\n", enabled ? "started" : "stopped");
+}
+
+// Timed gyro recording, bindable to a button (PROC_GYRO_RECORD): streams gyro
+// samples like PROC_GYRO_STREAM_START, but auto-stops after
+// GYRO_RECORD_SECONDS (or when triggered again), and brackets the session
+// with start/stop marker packets so the app can capture it unattended.
+void webusb_gyro_record_toggle() {
+    if (gyro_stream_enabled) {
+        // Send out samples still batched, so the recording is complete.
+        if (gyro_stream_samples > 0) {
+            gyro_stream_ctrl.payload[4] = gyro_stream_samples;
+            gyro_stream_ctrl.len = 5 + (gyro_stream_samples * GYRO_STREAM_SAMPLE_SIZE);
+            webusb_transfer(gyro_stream_ctrl);
+        }
+        webusb_set_gyro_stream(false);
+        webusb_pending_gyro_record_marker = GYRO_RECORD_MARKER_STOP;
+    } else {
+        webusb_set_gyro_stream(true);
+        gyro_record_deadline = time_us_32() + (GYRO_RECORD_SECONDS * 1000000);
+        if (gyro_record_deadline == 0) gyro_record_deadline = 1;  // Avoid the sentinel.
+        webusb_pending_gyro_record_marker = GYRO_RECORD_MARKER_START;
+    }
 }
 
 void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double out_y) {

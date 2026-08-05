@@ -349,6 +349,7 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     self->gyro = Gyro_(
         ctrl_gyro.mode,
         ctrl_gyro.space,
+        ctrl_gyro.smoothing,
         ctrl_gyro.engage
     );
     // Real-world sensitivity: derive the X/Y sens from RWS and the game's
@@ -356,8 +357,8 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     // rotation match RWS x counts-per-360. Counts emitted per degree at
     // sens 1.0 are tick_rate x raw-units-per-dps x base sensitivity (see
     // Gyro__report_incremental); exact only at mouse sens preset 1.0x
-    // (800 DPI), above the low-speed smoothing knee (hssnf), and with the
-    // accel curve off.
+    // (800 DPI), with the accel curve off, and (if the smoothing knee is
+    // enabled) above it.
     uint32_t rws_counts_per_360 =
         ctrl_gyro.rws_counts_per_360[0] |
         (ctrl_gyro.rws_counts_per_360[1] << 8) |
@@ -366,6 +367,10 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     bool rws = ctrl_gyro.rws_enabled && rws_counts_per_360 > 0;
     float sens_x = (ctrl_gyro_x.sens ?: 100.0f) / 100.0f;
     float sens_y = (ctrl_gyro_y.sens ?: 100.0f) / 100.0f;
+    // Gamepad axis output keeps the plain sens percent, since RWS is defined
+    // in mouse counts and does not translate into a stick deflection.
+    float stick_sens_x = sens_x;
+    float stick_sens_y = sens_y;
     if (rws) {
         float counts_per_degree = CFG_TICK_FREQUENCY * GYRO_RAW_PER_DPS * CFG_GYRO_SENSITIVITY;
         sens_x = (ctrl_gyro.rws_x * CTRL_GYRO_RWS_FACTOR) * rws_counts_per_360 / (360 * counts_per_degree);
@@ -377,7 +382,8 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         (int8_t)ctrl_gyro_x.angle_max,
         ctrl_gyro_x.actions_neg,
         ctrl_gyro_x.actions_pos,
-        sens_x
+        sens_x,
+        stick_sens_x
     );
     self->gyro.config_y(
         &(self->gyro),
@@ -385,7 +391,8 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         (int8_t)ctrl_gyro_y.angle_max,
         ctrl_gyro_y.actions_neg,
         ctrl_gyro_y.actions_pos,
-        sens_y
+        sens_y,
+        stick_sens_y
     );
     self->gyro.config_z(
         &(self->gyro),
@@ -393,6 +400,7 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         (int8_t)ctrl_gyro_z.angle_max,
         ctrl_gyro_z.actions_neg,
         ctrl_gyro_z.actions_pos,
+        (ctrl_gyro_z.sens ?: 100.0f) / 100.0f,
         (ctrl_gyro_z.sens ?: 100.0f) / 100.0f
     );
 }

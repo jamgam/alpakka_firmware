@@ -44,8 +44,10 @@ Flow diagram: docs/replay.md
 
 #include <tusb.h>
 #include <device/usbd_pvt.h>
+#include "button.h"
 #include "config.h"
 #include "ctrl.h"
+#include "gyro.h"
 #include "hid.h"
 #include "wireless.h"
 #include "profile.h"
@@ -130,6 +132,8 @@ void hid_procedure_press(uint8_t procedure){
     if (procedure == PROC_THANKS) hid_thanks();
     if (procedure == PROC_IGNORE_LED_WARNINGS) config_ignore_problems();
     if (procedure == PROC_SLEEP) power_dormant();
+    if (procedure == PROC_GYRO_RECORD) webusb_gyro_record_toggle();
+    if (procedure == PROC_GYRO_INVERT_X) gyro_invert_x_set(true);  // Hold to invert.
     // Scrollwheel alternative modes. (Used for example in Racing profile).
     if (procedure == PROC_ROTARY_MODE_0) rotary_set_mode(0);
     if (procedure == PROC_ROTARY_MODE_1) rotary_set_mode(1);
@@ -151,6 +155,7 @@ void hid_procedure_press(uint8_t procedure){
 void hid_procedure_release(uint8_t procedure) {
     if (procedure == PROC_HOME) profile_set_home(false);
     if (procedure == PROC_HOME_GAMEPAD) profile_set_home_gamepad(false);
+    if (procedure == PROC_GYRO_INVERT_X) gyro_invert_x_set(false);
 }
 
 void hid_press(uint8_t key) {

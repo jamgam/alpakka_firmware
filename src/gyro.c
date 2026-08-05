@@ -17,6 +17,16 @@
 
 double sensitivity_multiplier;
 
+// Runtime X (yaw) inversion, active while a PROC_GYRO_INVERT_X bind is held.
+// Lets the user keep tracking in the same direction by reversing the
+// controller once they run out of range of motion. Cleared on profile reset
+// in case the release is swallowed by a matrix reset.
+static bool invert_x = false;
+
+void gyro_invert_x_set(bool inverted) {
+    invert_x = inverted;
+}
+
 // Gyro acceleration curve (speed-dependent sensitivity).
 static bool accel_curve_enabled = false;
 static double accel_curve_slow = 1;  // Multiplier at/below the slow threshold.
@@ -140,20 +150,60 @@ void gyro_absolute_output(float value, uint8_t *actions, bool *pressed) {
     }
 }
 
-void gyro_incremental_output(double value, uint8_t *actions) {
+// Emit one direction of an incremental gyro axis. Mouse actions consume the
+// per-tick mouse delta, while gamepad axis actions consume a stick deflection
+// in [0,1] derived from the angular speed (see gyro_stick_deflection). Both
+// magnitudes are positive; the caller picks the positive or negative action
+// set, and _NEG actions flip the sign.
+void gyro_incremental_output(double value, double deflection, uint8_t *actions) {
     for(uint8_t i=0; i<4; i++) {
         uint8_t action = actions[i];
         if      (action == MOUSE_X)     hid_mouse_move(value, 0);
         else if (action == MOUSE_Y)     hid_mouse_move(0, value);
         else if (action == MOUSE_X_NEG) hid_mouse_move(-value, 0);
         else if (action == MOUSE_Y_NEG) hid_mouse_move(0, -value);
+        else if (hid_is_gamepad_axis(action)) {
+            double d = constrain(deflection, 0, 1);
+            if      (action == GAMEPAD_AXIS_LX)     hid_gamepad_axis(LX,  d);
+            else if (action == GAMEPAD_AXIS_LY)     hid_gamepad_axis(LY,  d);
+            else if (action == GAMEPAD_AXIS_LZ)     hid_gamepad_axis(LZ,  d);
+            else if (action == GAMEPAD_AXIS_RX)     hid_gamepad_axis(RX,  d);
+            else if (action == GAMEPAD_AXIS_RY)     hid_gamepad_axis(RY,  d);
+            else if (action == GAMEPAD_AXIS_RZ)     hid_gamepad_axis(RZ,  d);
+            else if (action == GAMEPAD_AXIS_LX_NEG) hid_gamepad_axis(LX, -d);
+            else if (action == GAMEPAD_AXIS_LY_NEG) hid_gamepad_axis(LY, -d);
+            else if (action == GAMEPAD_AXIS_LZ_NEG) hid_gamepad_axis(LZ, -d);
+            else if (action == GAMEPAD_AXIS_RX_NEG) hid_gamepad_axis(RX, -d);
+            else if (action == GAMEPAD_AXIS_RY_NEG) hid_gamepad_axis(RY, -d);
+            else if (action == GAMEPAD_AXIS_RZ_NEG) hid_gamepad_axis(RZ, -d);
+        }
     }
 }
 
+// Low-speed smoothing knee: below the threshold t, scales the output down so
+// slow rotations (and gyro noise) translate into less mouse movement.
 double hssnf(double t, double k, double x) {
     double a = x - (x * k);
     double b = 1 - (x * k * (1/t));
     return a / b;
+}
+
+// Apply the smoothing knee to a signed mouse delta.
+static double gyro_smoothing(double x) {
+    double t = 1.0;
+    double k = 0.5;
+    if      (x > 0 && x <  t) return  hssnf(t, k,  x);
+    else if (x < 0 && x > -t) return -hssnf(t, k, -x);
+    return x;
+}
+
+// Stick deflection for a gyro axis mapped to a gamepad axis: the angular speed
+// as a fraction of the full-scale speed, scaled by the axis sens percent. This
+// deliberately starts from the angular speed instead of the mouse delta, so
+// the deflection does not depend on the mouse DPI preset or the tick rate.
+static double gyro_stick_deflection(double gyro_raw, float stick_sens) {
+    double dps = gyro_raw / GYRO_RAW_PER_DPS;
+    return (dps / CFG_GYRO_STICK_FULL_SCALE_DPS) * stick_sens;
 }
 
 void Gyro__report_absolute(Gyro *self) {
@@ -240,19 +290,22 @@ void Gyro__report_incremental(Gyro *self) {
             imu_gyro.x = sign(world_yaw) * min(fabs(world_yaw) * 1.41, yaw_roll_length);
         }
     }
+    if (invert_x) imu_gyro.x = -imu_gyro.x;
     double accel_mult = gyro_accel_curve(speed);
     double x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier * accel_mult;
     double y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier * accel_mult;
     double z = imu_gyro.z * CFG_GYRO_SENSITIVITY_Z * sensitivity_multiplier * accel_mult;
-    // Additional processing.
-    double t = 1.0;
-    double k = 0.5;
-    if      (x > 0 && x <  t) x =  hssnf(t, k,  x);
-    else if (x < 0 && x > -t) x = -hssnf(t, k, -x);
-    if      (y > 0 && y <  t) y =  hssnf(t, k,  y);
-    else if (y < 0 && y > -t) y = -hssnf(t, k, -y);
-    if      (z > 0 && z <  t) z =  hssnf(t, k,  z);
-    else if (z < 0 && z > -t) z = -hssnf(t, k, -z);
+    // Optional low-speed smoothing knee (mouse output only).
+    if (self->smoothing) {
+        x = gyro_smoothing(x);
+        y = gyro_smoothing(y);
+        z = gyro_smoothing(z);
+    }
+    // Stick deflections, for axes mapped to a gamepad axis instead of a mouse
+    // axis. Not affected by the acceleration curve, which shapes mouse speed.
+    double dx = gyro_stick_deflection(imu_gyro.x, self->stick_sens_x);
+    double dy = gyro_stick_deflection(imu_gyro.y, self->stick_sens_y);
+    double dz = gyro_stick_deflection(imu_gyro.z, self->stick_sens_z);
     // Stream to the local web tool (no-op unless recording is active).
     webusb_stream_gyro(
         speed / GYRO_RAW_PER_DPS,
@@ -261,12 +314,12 @@ void Gyro__report_incremental(Gyro *self) {
         y * self->sens_y
     );
     // Report.
-    if (x >= 0) gyro_incremental_output( x * self->sens_x, self->actions_x_pos);
-    else        gyro_incremental_output(-x * self->sens_x, self->actions_x_neg);
-    if (y >= 0) gyro_incremental_output( y * self->sens_y, self->actions_y_pos);
-    else        gyro_incremental_output(-y * self->sens_y, self->actions_y_neg);
-    if (z >= 0) gyro_incremental_output( z * self->sens_z, self->actions_z_pos);
-    else        gyro_incremental_output(-z * self->sens_z, self->actions_z_neg);
+    if (x >= 0) gyro_incremental_output( x * self->sens_x,  dx, self->actions_x_pos);
+    else        gyro_incremental_output(-x * self->sens_x, -dx, self->actions_x_neg);
+    if (y >= 0) gyro_incremental_output( y * self->sens_y,  dy, self->actions_y_pos);
+    else        gyro_incremental_output(-y * self->sens_y, -dy, self->actions_y_neg);
+    if (z >= 0) gyro_incremental_output( z * self->sens_z,  dz, self->actions_z_pos);
+    else        gyro_incremental_output(-z * self->sens_z, -dz, self->actions_z_neg);
 }
 
 bool Gyro__is_engaged(Gyro *self) {
@@ -300,6 +353,7 @@ void Gyro__reset(Gyro *self) {
     // correction does not), so a profile switch must not inherit the previous
     // profile's value while the smoothing reconverges.
     accel_smooth = (Vector){0, 0, 0};
+    invert_x = false;
     self->pressed_x_pos = false;
     self->pressed_y_pos = false;
     self->pressed_z_pos = false;
@@ -308,28 +362,31 @@ void Gyro__reset(Gyro *self) {
     self->pressed_z_neg = false;
 }
 
-void Gyro__config_x(Gyro *self, double min, double max, Actions neg, Actions pos, float sens) {
+void Gyro__config_x(Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens) {
     self->absolute_x_min = min;
     self->absolute_x_max = max;
     memcpy(self->actions_x_neg, neg, ACTIONS_LEN);
     memcpy(self->actions_x_pos, pos, ACTIONS_LEN);
     self->sens_x = sens;
+    self->stick_sens_x = stick_sens;
 }
 
-void Gyro__config_y(Gyro *self, double min, double max, Actions neg, Actions pos, float sens) {
+void Gyro__config_y(Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens) {
     self->absolute_y_min = min;
     self->absolute_y_max = max;
     memcpy(self->actions_y_neg, neg, ACTIONS_LEN);
     memcpy(self->actions_y_pos, pos, ACTIONS_LEN);
     self->sens_y = sens;
+    self->stick_sens_y = stick_sens;
 }
 
-void Gyro__config_z(Gyro *self, double min, double max, Actions neg, Actions pos, float sens) {
+void Gyro__config_z(Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens) {
     self->absolute_z_min = min;
     self->absolute_z_max = max;
     memcpy(self->actions_z_neg, neg, ACTIONS_LEN);
     memcpy(self->actions_z_pos, pos, ACTIONS_LEN);
     self->sens_z = sens;
+    self->stick_sens_z = stick_sens;
 }
 
 #ifdef DEVICE_ALPAKKA_LITE
@@ -339,6 +396,7 @@ void Gyro__config_z(Gyro *self, double min, double max, Actions neg, Actions pos
 Gyro Gyro_ (
     GyroMode mode,
     GyroSpace space,
+    bool smoothing,
     uint8_t engage
 ) {
     Gyro gyro;
@@ -352,6 +410,7 @@ Gyro Gyro_ (
     gyro.config_z = Gyro__config_z;
     gyro.mode = mode;
     gyro.space = space <= GYRO_SPACE_PLAYER_TURN ? space : GYRO_SPACE_LOCAL;
+    gyro.smoothing = smoothing;
     #ifdef DEVICE_ALPAKKA_LITE
         if (engage == ALPAKKA_V1_CTRL_PIN_HEXAGON) engage = PIN_TOUCH_IN;
     #endif

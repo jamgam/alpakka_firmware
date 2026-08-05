@@ -263,9 +263,15 @@
 #define PROC_SLEEP  PROC_INDEX + 42
 #define PROC_PAIR  PROC_INDEX + 43
 
+// Bindable: invert the gyro X (yaw) mouse output while held, so tracking
+// can continue past the wrist's range of motion by reversing the controller.
+#define PROC_GYRO_INVERT_X  PROC_INDEX + 44
+
 // High indexes reserved for the local web tool (tools/ctrl-local).
 #define PROC_GYRO_STREAM_START  PROC_INDEX + 50
 #define PROC_GYRO_STREAM_STOP   PROC_INDEX + 51
+// Bindable: toggle a timed gyro recording streamed to the app (webusb.c).
+#define PROC_GYRO_RECORD        PROC_INDEX + 52
 
 typedef enum _ReportType {
     REPORT_KEYBOARD = 1,
