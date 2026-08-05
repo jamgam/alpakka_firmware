@@ -47,6 +47,11 @@ DEVICE=alpakka_lite make
 DEVICE=alpakka_lite CFG_TICK_FREQUENCY=500 CFG_IMU_TICK_SAMPLES=64 make
 ```
 
+## Pinout
+GPIO assignments and wiring notes (including alternative boards such as the
+Waveshare RP2350-Zero) are documented in [docs/pinout.md](docs/pinout.md).
+The source of truth is `src/headers/pin.h`.
+
 ## Target board (RP2040 / RP2350)
 Builds default to the RP2040 Raspberry Pi Pico. To build for the RP2350
 Raspberry Pi Pico 2, pass `BOARD=pico2`; the Pico SDK then selects the
