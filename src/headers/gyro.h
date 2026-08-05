@@ -3,8 +3,11 @@
 
 #pragma once
 
-// Raw gyro readings are normalized to the IMU0 range: +-32768 == +-500 dps.
-#define GYRO_RAW_PER_DPS (32768.0 / 500)
+// Raw gyro readings are normalized to the IMU0 scale. ST gyros (LSM6DSV,
+// LSM6DS3TR-C) at FS=±500 dps have a sensitivity of 17.50 mdps/LSB — not
+// 500/32768 — so raw full scale reaches ~573 dps. The ±125 dps chip is
+// 4.375 mdps/LSB, exactly 4x, which the fusion divides out.
+#define GYRO_RAW_PER_DPS (1000.0 / 17.5)
 
 typedef enum GyroMode_enum {
     GYRO_MODE_OFF,

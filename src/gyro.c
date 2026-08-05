@@ -295,6 +295,11 @@ void Gyro__report(Gyro *self) {
 
 void Gyro__reset(Gyro *self) {
     world_init = 0;
+    // The two consumers of accel_smooth store it in different axis
+    // conventions (gyro_read_up remaps into gyro body axes, the absolute-mode
+    // correction does not), so a profile switch must not inherit the previous
+    // profile's value while the smoothing reconverges.
+    accel_smooth = (Vector){0, 0, 0};
     self->pressed_x_pos = false;
     self->pressed_y_pos = false;
     self->pressed_z_pos = false;

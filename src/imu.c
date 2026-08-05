@@ -224,7 +224,11 @@ Vector imu_read_gyro() {
         Vector gyro0 = imu_read_gyro_burst(IMU0, CFG_IMU_TICK_SAMPLES/8*1);
         Vector gyro1 = imu_read_gyro_burst(IMU1, CFG_IMU_TICK_SAMPLES/8*7);
     #endif
-    double weight = max(abs(gyro1.x), abs(gyro1.y)) / 32768.0;
+    // fabs, not abs: these are doubles, and the integer abs() truncates them
+    // (and would discard everything below one raw unit).
+    double mag_x = fabs(gyro1.x);
+    double mag_y = fabs(gyro1.y);
+    double weight = max(mag_x, mag_y) / 32768.0;
     double weight_0 = ramp_mid(weight, 0.2);
     double weight_1 = 1 - weight_0;
     double x = (gyro0.x * weight_0) + (gyro1.x * weight_1 / 4);
