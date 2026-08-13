@@ -188,9 +188,8 @@ double hssnf(double t, double k, double x) {
     return a / b;
 }
 
-// Apply the smoothing knee to a signed mouse delta.
-static double gyro_smoothing(double x) {
-    double t = 1.0;
+// Apply the smoothing knee to a signed mouse delta, with the knee at t.
+static double gyro_smoothing(double x, double t) {
     double k = 0.5;
     if      (x > 0 && x <  t) return  hssnf(t, k,  x);
     else if (x < 0 && x > -t) return -hssnf(t, k, -x);
@@ -295,11 +294,16 @@ void Gyro__report_incremental(Gyro *self) {
     double x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier * accel_mult;
     double y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier * accel_mult;
     double z = imu_gyro.z * CFG_GYRO_SENSITIVITY_Z * sensitivity_multiplier * accel_mult;
-    // Optional low-speed smoothing knee (mouse output only).
-    if (self->smoothing) {
-        x = gyro_smoothing(x);
-        y = gyro_smoothing(y);
-        z = gyro_smoothing(z);
+    // Optional low-speed smoothing knee (mouse output only). The configured
+    // threshold is an angular speed, so it is scaled through the same factors
+    // that produced x/y/z: the knee then sits at the same physical rotation
+    // speed no matter the mouse sens preset or the acceleration curve.
+    double knee = self->smoothing_dps * GYRO_RAW_PER_DPS
+        * CFG_GYRO_SENSITIVITY * sensitivity_multiplier * accel_mult;
+    if (knee > 0) {
+        x = gyro_smoothing(x, knee);
+        y = gyro_smoothing(y, knee);
+        z = gyro_smoothing(z, knee);
     }
     // Stick deflections, for axes mapped to a gamepad axis instead of a mouse
     // axis. Not affected by the acceleration curve, which shapes mouse speed.
@@ -396,7 +400,7 @@ void Gyro__config_z(Gyro *self, double min, double max, Actions neg, Actions pos
 Gyro Gyro_ (
     GyroMode mode,
     GyroSpace space,
-    bool smoothing,
+    double smoothing_dps,
     uint8_t engage
 ) {
     Gyro gyro;
@@ -410,7 +414,7 @@ Gyro Gyro_ (
     gyro.config_z = Gyro__config_z;
     gyro.mode = mode;
     gyro.space = space <= GYRO_SPACE_PLAYER_TURN ? space : GYRO_SPACE_LOCAL;
-    gyro.smoothing = smoothing;
+    gyro.smoothing_dps = smoothing_dps;
     #ifdef DEVICE_ALPAKKA_LITE
         if (engage == ALPAKKA_V1_CTRL_PIN_HEXAGON) engage = PIN_TOUCH_IN;
     #endif

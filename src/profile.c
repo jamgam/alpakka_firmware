@@ -349,7 +349,7 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     self->gyro = Gyro_(
         ctrl_gyro.mode,
         ctrl_gyro.space,
-        ctrl_gyro.smoothing,
+        ctrl_gyro.smoothing * CTRL_GYRO_SMOOTHING_FACTOR,
         ctrl_gyro.engage
     );
     // Real-world sensitivity: derive the X/Y sens from RWS and the game's

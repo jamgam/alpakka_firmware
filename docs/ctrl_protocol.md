@@ -321,7 +321,7 @@ which is Local space.
 | 4 | RWS horizontal | RWS ×20 (0.05 steps) |
 | 5 | RWS vertical | RWS ×20 (0.05 steps) |
 | 6~9 | Counts per 360° | uint32 little-endian |
-| 10 | Smoothing | 0 = low-speed smoothing knee off, 1 = on |
+| 10 | Smoothing | Low-speed knee threshold, dps ×2 (0.5 steps). 0 = off |
 
 World and Player use the accelerometer-derived gravity direction. World maps
 both mouse axes to gravity-defined axes; Player keeps local pitch and combines
@@ -337,12 +337,20 @@ mouse sens preset 1.0&times; (800 DPI), above the low-speed smoothing knee,
 and with the gyro acceleration curve off. All-zero bytes (profiles saved
 before these fields existed) keep the legacy behavior.
 
-Smoothing (byte 10) toggles the low-speed smoothing knee (`hssnf`) on the
+Smoothing (byte 10) sets the low-speed smoothing knee (`hssnf`) on the
 incremental mouse output: below the knee, slow rotations are scaled down, which
-suppresses gyro noise but costs precision when aiming slowly. It was previously
-always on and unconditional; zero now means off, so profiles saved before this
-field existed come up with the knee disabled. It applies only to axes mapped to
-mouse movement, not to gamepad axes.
+suppresses gyro noise but costs precision when aiming slowly. The byte is the
+threshold rotation speed in 0.5 dps steps (`CTRL_GYRO_SMOOTHING_FACTOR`), so
+the usable range is 0.5–127.5 dps; the app exposes 0.5–30 dps. Zero is off, so
+profiles saved before this field existed come up with the knee disabled — the
+knee was previously always on, with a fixed threshold equivalent to about
+6 dps at the 1.0&times; mouse sens preset.
+
+The threshold is an angular speed, not a mouse delta: the firmware scales it
+through the same sens preset and acceleration-curve factors that produce the
+mouse delta, so the knee stays at the same physical rotation speed when either
+of those changes. It applies only to axes mapped to mouse movement, not to
+gamepad axes.
 
 ### Gyro axes mapped to gamepad axes
 

@@ -36,8 +36,9 @@ struct Gyro_struct {
     void (*config_z) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens);
     GyroMode mode;
     GyroSpace space;
-    // Low-speed smoothing knee (hssnf) on the incremental mouse output.
-    bool smoothing;
+    // Low-speed smoothing knee (hssnf) on the incremental mouse output: the
+    // angular speed (dps) below which the output is scaled down. Zero is off.
+    double smoothing_dps;
     uint8_t engage;
     Button engage_button;
     double absolute_x_min;
@@ -71,7 +72,7 @@ struct Gyro_struct {
 Gyro Gyro_ (
     GyroMode mode,
     GyroSpace space,
-    bool smoothing,
+    double smoothing_dps,
     uint8_t engage
 );
 
