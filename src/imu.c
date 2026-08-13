@@ -139,30 +139,28 @@ Vector imu_read_gyro_bits(uint8_t cs) {
 // NOTE: The accel keeps the historical hardcoded axis mapping for now; it only
 // feeds the slow gravity correction, where residual misalignment is harmless.
 // Unify with the per-chip alignment matrices when calibration estimates them.
+// Split out from the read path so calibration can measure the offsets in the
+// same space the read path subtracts them in.
+static Vector imu_accel_body(Vector raw) {
+    #if defined DEVICE_ALPAKKA_V0
+        return (Vector){raw.x, raw.y, raw.z};
+    #elif defined DEVICE_ALPAKKA_LITE
+        return (Vector){-raw.x, raw.y, -raw.z};
+    #else /* DEVICE_ALPAKKA_V1 */
+        return (Vector){-raw.x, -raw.y, raw.z};
+    #endif
+}
+
 Vector imu_read_accel_bits(uint8_t cs) {
-    Vector raw = imu_read_accel_raw(cs);
+    Vector body = imu_accel_body(imu_read_accel_raw(cs));
     double offset_x = (cs==PIN_SPI_CS0) ? offset_accel_0_x : offset_accel_1_x;
     double offset_y = (cs==PIN_SPI_CS0) ? offset_accel_0_y : offset_accel_1_y;
     double offset_z = (cs==PIN_SPI_CS0) ? offset_accel_0_z : offset_accel_1_z;
-    #if defined DEVICE_ALPAKKA_V0
-        return (Vector){
-            raw.x - offset_x,
-            raw.y - offset_y,
-            raw.z - offset_z,
-        };
-    #elif defined DEVICE_ALPAKKA_LITE
-        return (Vector){
-            -raw.x - offset_x,
-            raw.y - offset_y,
-            -raw.z - offset_z,
-        };
-    #else /* DEVICE_ALPAKKA_V1 */
-        return (Vector){
-            -raw.x - offset_x,
-            -raw.y - offset_y,
-            raw.z - offset_z,
-        };
-    #endif
+    return (Vector){
+        body.x - offset_x,
+        body.y - offset_y,
+        body.z - offset_z,
+    };
 }
 
 #ifdef DEVICE_HAS_LSM6DSV
@@ -583,6 +581,244 @@ void imu_reset_calibration() {
     offset_accel_1_x = 0;
     offset_accel_1_y = 0;
     offset_accel_1_z = 0;
+}
+
+// Quick calibration: re-measure the gyro zero-rate bias and the accelerometer
+// offsets in under a second, keeping the stored alignment matrices, thumbstick
+// offsets and long-calibration sample counts untouched. Meant to be bound to a
+// button and used mid-session, since the gyro bias moves as the board warms up
+// and the full routine is far too slow and disruptive to run for that.
+//
+// The controller has to be still, in the same resting pose the last full
+// calibration was done in. Every attempt is gated on the gyro staying quiet,
+// and the results are then compared against the stored full calibration, so a
+// pass taken in hand is refused instead of silently making tracking worse.
+//
+// The comparison is deliberately a delta from the stored values, not an
+// absolute bound. The accel offsets do not represent sensor bias: they are
+// whatever makes the resting pose read as 1G on body Z, so they legitimately
+// carry however far off level the controller sits on a table, and a bound
+// around zero would reject the very pose the full calibration used. The same
+// applies (less severely) to the gyro, where how far the bias has moved is
+// the meaningful quantity, not its absolute value.
+// Sizing: the window is long enough to be worth waiting through rather than
+// as short as the bias estimate allows. White noise is already averaged out
+// well before 300 ms; what a longer window buys is smoothing of short-term
+// bias wander, and much sharper motion gates — the half-mean comparison below
+// spans a one second baseline, so it catches a far slower rotation than a
+// short window could.
+#define CAL_QUICK_SETTLE_US 300000  // Let the shake from the trigger press die down.
+#define CAL_QUICK_WINDOW_US 2000000  // One attempt (~15000 samples per chip at 7.68 kHz).
+#define CAL_QUICK_ATTEMPTS 2  // A retry, so a jolt partway through does not fail the pass.
+#define CAL_QUICK_MOTION_PP 400  // Max gyro peak-to-peak, raw units on the 500 dps chip (~7 dps).
+#define CAL_QUICK_MOTION_DRIFT 20  // Max shift between the window's two half-means (~0.35 dps).
+#define CAL_QUICK_MAX_BIAS_DRIFT 800  // Max gyro bias shift from the stored calibration, same units (~14 dps).
+#define CAL_QUICK_MAX_POSE_DRIFT 3500  // Max accel shift from the stored resting pose (~0.21 G, ~12 degrees).
+#define CAL_QUICK_MIN_G 13900  // Gravity magnitude sanity, ~0.85 G.
+#define CAL_QUICK_MAX_G 18900  // Gravity magnitude sanity, ~1.15 G.
+
+// One measurement attempt. Returns false if the controller moved during the
+// window, otherwise writes the per-chip means indexed by physical chip: gyro
+// in the chip frame, accel in the body convention.
+static bool imu_calibrate_quick_window(Vector gyro[2], Vector accel[2]) {
+    const uint8_t cs[2] = {PIN_SPI_CS0, PIN_SPI_CS1};
+    // Motion is judged on the 500 dps chip, since the thresholds above are in
+    // its raw units.
+    const uint8_t gate = (IMU0 == PIN_SPI_CS0) ? 0 : 1;
+    double gyro_sum[2][3] = {{0,},};
+    double accel_sum[2][3] = {{0,},};
+    double gate_half[3] = {0,};  // Gate chip, first half of the window only.
+    double gate_lo[3] = {INFINITY, INFINITY, INFINITY};
+    double gate_hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    uint32_t samples = 0;
+    uint32_t samples_half = 0;
+    uint32_t start = time_us_32();
+    while(true) {
+        uint32_t elapsed = time_us_32() - start;
+        if (elapsed >= CAL_QUICK_WINDOW_US) break;
+        bool first_half = elapsed < (CAL_QUICK_WINDOW_US / 2);
+        for(uint8_t i=0; i<2; i++) {
+            Vector g = imu_read_gyro_raw(cs[i]);
+            Vector a = imu_accel_body(imu_read_accel_raw(cs[i]));
+            double gv[3] = {g.x, g.y, g.z};
+            double av[3] = {a.x, a.y, a.z};
+            for(uint8_t j=0; j<3; j++) {
+                gyro_sum[i][j] += gv[j];
+                accel_sum[i][j] += av[j];
+                if (i != gate) continue;
+                if (gv[j] < gate_lo[j]) gate_lo[j] = gv[j];
+                if (gv[j] > gate_hi[j]) gate_hi[j] = gv[j];
+                if (first_half) gate_half[j] += gv[j];
+            }
+        }
+        samples++;
+        if (first_half) samples_half++;
+    }
+    if (!samples) return false;
+    // Peak-to-peak catches handling and jolts.
+    for(uint8_t j=0; j<3; j++) {
+        if ((gate_hi[j] - gate_lo[j]) > CAL_QUICK_MOTION_PP) {
+            warn("IMU: quick calibration, axis %i moved (pp=%.0f, max %i)\n",
+                j, gate_hi[j] - gate_lo[j], CAL_QUICK_MOTION_PP);
+            return false;
+        }
+    }
+    // Comparing the two half-means catches a slow steady rotation, which stays
+    // within the peak-to-peak budget but would be averaged in as bias.
+    if (samples_half && samples_half < samples) {
+        for(uint8_t j=0; j<3; j++) {
+            double first = gate_half[j] / samples_half;
+            double second = (gyro_sum[gate][j] - gate_half[j]) / (samples - samples_half);
+            if (fabs(first - second) > CAL_QUICK_MOTION_DRIFT) {
+                warn("IMU: quick calibration, axis %i drifted (%.1f, max %i)\n",
+                    j, first - second, CAL_QUICK_MOTION_DRIFT);
+                return false;
+            }
+        }
+    }
+    for(uint8_t i=0; i<2; i++) {
+        gyro[i] = (Vector){
+            gyro_sum[i][0] / samples,
+            gyro_sum[i][1] / samples,
+            gyro_sum[i][2] / samples,
+        };
+        accel[i] = (Vector){
+            accel_sum[i][0] / samples,
+            accel_sum[i][1] / samples,
+            accel_sum[i][2] / samples,
+        };
+    }
+    return true;
+}
+
+bool imu_calibrate_quick() {
+    const uint8_t cs[2] = {PIN_SPI_CS0, PIN_SPI_CS1};
+    info("IMU: quick calibration\n");
+    // Everything below is judged relative to the stored full calibration, so
+    // there has to be one. On a device that has never been calibrated the
+    // stored values are all zero and every comparison would be meaningless.
+    if (
+        config_read()->offset_gyro_0_x == 0 &&
+        config_read()->offset_gyro_0_y == 0 &&
+        config_read()->offset_accel_0_z == 0
+    ) {
+        warn("IMU: quick calibration needs a full calibration first\n");
+        return false;
+    }
+    sleep_us(CAL_QUICK_SETTLE_US);
+    Vector gyro[2];
+    Vector accel[2];
+    bool still = false;
+    for(uint8_t i=0; i<CAL_QUICK_ATTEMPTS; i++) {
+        still = imu_calibrate_quick_window(gyro, accel);
+        if (still) break;
+    }
+    if (!still) {
+        warn("IMU: quick calibration refused, the controller was not still\n");
+        return false;
+    }
+    // Convert the chip-frame bias into body-frame offsets with the stored
+    // alignment matrices, exactly as the full calibration does.
+    double a0[9];
+    double a1[9];
+    for(uint8_t i=0; i<9; i++) {
+        a0[i] = align_gyro_0[i];
+        a1[i] = align_gyro_1[i];
+    }
+    Vector offset_0 = mat3_apply(a0, gyro[0]);
+    Vector offset_1 = mat3_apply(a1, gyro[1]);
+    Vector accel_offset[2] = {
+        {accel[0].x, accel[0].y, accel[0].z - BIT_14},
+        {accel[1].x, accel[1].y, accel[1].z - BIT_14},
+    };
+    // Compare against what the last full calibration stored. Reading the
+    // config directly (rather than the live globals) keeps the manual trim out
+    // of the comparison, since the measurement above does not include it.
+    Config *config = config_read();
+    Vector stored_gyro[2] = {
+        {config->offset_gyro_0_x, config->offset_gyro_0_y, config->offset_gyro_0_z},
+        {config->offset_gyro_1_x, config->offset_gyro_1_y, config->offset_gyro_1_z},
+    };
+    Vector stored_accel[2] = {
+        {config->offset_accel_0_x, config->offset_accel_0_y, config->offset_accel_0_z},
+        {config->offset_accel_1_x, config->offset_accel_1_y, config->offset_accel_1_z},
+    };
+    Vector measured_gyro[2] = {offset_0, offset_1};
+    // Whether the accel offsets get rewritten. They are a pose calibration,
+    // not a sensor bias: rewriting them in a pose other than the one the full
+    // calibration used would move the gravity reference that the world and
+    // player spaces are built on. So a pose mismatch skips the accel update
+    // rather than failing the pass — the gyro bias is what drifts, and it is
+    // what the user asked for. If nothing is stored yet there is no reference
+    // to preserve, and the measured pose becomes it.
+    bool pose_known = (
+        stored_accel[0].x != 0 || stored_accel[0].y != 0 || stored_accel[0].z != 0 ||
+        stored_accel[1].x != 0 || stored_accel[1].y != 0 || stored_accel[1].z != 0
+    );
+    bool update_accel = true;
+    for(uint8_t i=0; i<2; i++) {
+        // The 125 dps chip has 4x the raw units per dps.
+        double limit = CAL_QUICK_MAX_BIAS_DRIFT * ((cs[i] == IMU1) ? 4 : 1);
+        Vector d = vector_sub(measured_gyro[i], stored_gyro[i]);
+        if (fabs(d.x) > limit || fabs(d.y) > limit || fabs(d.z) > limit) {
+            warn("IMU: quick calibration refused, cs=%i gyro bias moved too far "
+                "(x=%.0f y=%.0f z=%.0f, max %.0f)\n", cs[i], d.x, d.y, d.z, limit);
+            return false;
+        }
+        // Gravity magnitude is the pose-independent health check: at rest the
+        // accel reads 1 G whatever orientation the controller is in. Failing
+        // this means it was being moved, or the accel is not producing data.
+        double g = vector_lenght(accel[i]);
+        if (g < CAL_QUICK_MIN_G || g > CAL_QUICK_MAX_G) {
+            warn("IMU: quick calibration refused, cs=%i accel reads %.2f G "
+                "(x=%.0f y=%.0f z=%.0f)\n",
+                cs[i], g / BIT_14, accel[i].x, accel[i].y, accel[i].z);
+            return false;
+        }
+        Vector p = vector_sub(accel_offset[i], stored_accel[i]);
+        if (
+            pose_known && (
+                fabs(p.x) > CAL_QUICK_MAX_POSE_DRIFT ||
+                fabs(p.y) > CAL_QUICK_MAX_POSE_DRIFT ||
+                fabs(p.z) > CAL_QUICK_MAX_POSE_DRIFT
+            )
+        ) {
+            update_accel = false;
+            info("IMU: cs=%i resting pose differs from the full calibration "
+                "(x=%.0f y=%.0f z=%.0f), keeping the stored accel offsets\n",
+                cs[i], p.x, p.y, p.z);
+        }
+    }
+    config_set_gyro_offset(
+        offset_0.x,
+        offset_0.y,
+        offset_0.z,
+        offset_1.x,
+        offset_1.y,
+        offset_1.z
+    );
+    if (update_accel) {
+        config_set_accel_offset(
+            accel_offset[0].x,
+            accel_offset[0].y,
+            accel_offset[0].z,
+            accel_offset[1].x,
+            accel_offset[1].y,
+            accel_offset[1].z
+        );
+    }
+    // The manual trim exists to null the residual drift of the previous
+    // measurement, so it must not survive a fresh one.
+    config_set_gyro_user_offset(0, 0, 0);
+    imu_load_calibration();
+    #ifdef DEVICE_HAS_LSM6DSV
+        // Discard samples batched while calibrating.
+        imu_fifo_flush(PIN_SPI_CS0);
+        imu_fifo_flush(PIN_SPI_CS1);
+    #endif
+    info("IMU: cs=%i gyro quick calibrated x=%.02f y=%.02f z=%.02f\n", PIN_SPI_CS0, offset_0.x, offset_0.y, offset_0.z);
+    info("IMU: cs=%i gyro quick calibrated x=%.02f y=%.02f z=%.02f\n", PIN_SPI_CS1, offset_1.x, offset_1.y, offset_1.z);
+    return true;
 }
 
 void imu_calibrate() {

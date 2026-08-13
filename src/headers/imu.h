@@ -3,6 +3,7 @@
 // Copyright (C) 2026, Stevie Galluscio
 
 #pragma once
+#include <stdbool.h>
 #include "vector.h"
 
 // LSM6DSR & LMS6DSV & LSM6DS3
@@ -73,4 +74,8 @@ Vector imu_read_gyro();
 Vector imu_read_accel();
 void imu_load_calibration();
 void imu_calibrate();
+// Sub-second re-measure of the gyro bias and accel offsets, keeping the stored
+// alignment matrices. False if the controller was not flat and still, in which
+// case nothing is changed.
+bool imu_calibrate_quick();
 

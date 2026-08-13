@@ -59,6 +59,7 @@
 #define CFG_CALIBRATION_SAMPLES_ACCEL 100000  // Samples.
 #define CFG_CALIBRATION_LONG_FACTOR 4
 #define CFG_CALIBRATION_PROGRESS_BAR 40
+#define CFG_CALIBRATION_QUICK_ALERT_MS 800  // Refusal blink after a quick calibration.
 
 #define CFG_GYRO_SENSITIVITY  (pow(2, -9) * 1.45)
 #define CFG_GYRO_SENSITIVITY_X  (CFG_GYRO_SENSITIVITY * 1)
@@ -166,6 +167,7 @@ uint8_t config_get_protocol();
 void config_tune_set_mode(uint8_t mode);
 void config_tune(bool direction);
 void config_calibrate();
+void config_calibrate_quick();
 void config_reset_config();
 void config_reset_profiles();
 void config_reset_factory();

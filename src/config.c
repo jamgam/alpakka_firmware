@@ -467,6 +467,28 @@ void config_calibrate() {
     logging_set_onloop(true);
 }
 
+// Bindable sub-second recalibration of the gyro bias and accel offsets, for
+// the drift that creeps in as the board warms up over a session. Deliberately
+// does not clear PROBLEM_CALIBRATION: it never touches the thumbstick offsets,
+// so it cannot stand in for a device that was never fully calibrated.
+void config_calibrate_quick() {
+    info("Quick calibration, keep the controller flat and still\n");
+    profile_led_lock = true;
+    led_set_mode(LED_MODE_CYCLE);
+    bool done = imu_calibrate_quick();
+    profile_led_lock = false;
+    if (done) {
+        info("Quick calibration completed\n");
+    } else {
+        // Nothing was stored, so the only feedback owed is that it was refused.
+        led_blink_mask(LED_ALL);
+        led_set_mode(LED_MODE_BLINK);
+        sleep_ms(CFG_CALIBRATION_QUICK_ALERT_MS);
+        warn("Quick calibration refused, calibration left unchanged\n");
+    }
+    led_set_mode(LED_MODE_IDLE);
+}
+
 void config_set_pcb_gen(uint8_t gen) {
     pcb_gen = gen;
 }

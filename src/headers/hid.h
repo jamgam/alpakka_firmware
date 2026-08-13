@@ -267,6 +267,11 @@
 // can continue past the wrist's range of motion by reversing the controller.
 #define PROC_GYRO_INVERT_X  PROC_INDEX + 44
 
+// Bindable: re-measure the gyro bias and accel offsets in under a second,
+// keeping the stored alignment matrices. For the drift that creeps in as the
+// board warms up, without sitting through the full calibration.
+#define PROC_CALIBRATE_QUICK  PROC_INDEX + 45
+
 // Bindable: profile layers. HOLD swaps to the layer while the button is held
 // and drops back to the base layer on release; TOGGLE latches instead, and
 // triggering the same layer again returns to the base layer. Only layers below

@@ -188,6 +188,7 @@ void webusb_handle_proc(uint8_t proc) {
     if (proc == PROC_RESTART) power_restart();
     else if (proc == PROC_BOOTSEL) power_bootsel();
     else if (proc == PROC_CALIBRATE) config_calibrate();
+    else if (proc == PROC_CALIBRATE_QUICK) config_calibrate_quick();
     else if (proc == PROC_RESET_FACTORY) config_reset_factory();
     else if (proc == PROC_RESET_CONFIG) config_reset_config();
     else if (proc == PROC_RESET_PROFILES) config_reset_profiles();

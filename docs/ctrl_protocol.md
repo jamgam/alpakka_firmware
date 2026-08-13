@@ -60,6 +60,7 @@ Custom procedures added by this firmware (mirrored in the app's `hid.ts`):
 | Key                    | Index           | Notes |
 | -                      | -               | -     |
 | PROC_GYRO_INVERT_X     | PROC_INDEX + 44 | Bindable: invert the gyro X (yaw) mouse output while held, to keep tracking past the wrist's range of motion by reversing the controller. Cleared on release and on profile reset. |
+| PROC_CALIBRATE_QUICK   | PROC_INDEX + 45 | Bindable: sub-second recalibration of the gyro bias and accel offsets (see Quick calibration). |
 | PROC_GYRO_STREAM_START | PROC_INDEX + 50 | Start the untimed gyro stream (see the Gyro STREAM message). |
 | PROC_GYRO_STREAM_STOP  | PROC_INDEX + 51 | Stop the untimed gyro stream. |
 | PROC_GYRO_RECORD       | PROC_INDEX + 52 | Bindable: toggle a timed gyro recording (see the Gyro STREAM message). |
@@ -491,6 +492,41 @@ ignore packets with a sample count above 7.
 Recordings exported from `tools/ctrl-local` (Export CSV) can be analyzed
 offline with `tools/gyro_flick_analysis.py`, which characterizes post-flick
 jitter and suggests dampening parameters (stdlib-only, see its docstring).
+
+## Quick calibration (`PROC_CALIBRATE_QUICK`)
+
+`PROC_CALIBRATE_QUICK` (`PROC_INDEX + 45`) re-measures only what drifts: the
+gyro zero-rate bias and the accelerometer offsets. The alignment matrices,
+thumbstick offsets and mouse settings are left alone, so it takes a couple of
+seconds instead of tens of them, and can be bound to a button and used
+mid-session. It exists because the gyro bias moves as the board warms up,
+while a full calibration re-measures things that do not change.
+
+The controller must be still, in the same resting pose the last full
+calibration was done in. After a 300 ms settle for the trigger press, sampling
+runs in a 2 second window (retried once, so a jolt partway through does not
+fail the pass), and the window is only accepted if the gyro stayed quiet
+across it: peak-to-peak within ~7 dps, and the two half-window means within
+~0.35 dps of each other.
+
+The results are then compared against the stored full calibration rather than
+against absolute limits — the gyro bias may not have moved more than ~14 dps,
+and the resting pose not more than ~12 degrees. The pose check is what rejects
+a pass taken in hand. It is a delta because the accel offsets are not sensor
+bias: they are whatever makes the resting pose read as 1 G on body Z, so they
+legitimately carry however far off level the controller sits, and a bound
+around zero would reject the pose the full calibration itself used.
+
+If any check fails, nothing is written and the LEDs blink — a refused quick
+calibration never degrades the stored one, and the log names the gate that
+refused along with the measured value. A device that has never had a full
+calibration is refused outright, since every comparison is relative to it.
+
+On success the manual gyro trim (`GYRO_USER_OFFSET`) is reset to zero, since
+it was dialed in to cancel the drift that has just been measured out. The
+app should re-read that config key after sending this procedure.
+
+Also available over the debug UART as `Q`, next to `C` for the full routine.
 
 ## Example of config interchange
 ```mermaid

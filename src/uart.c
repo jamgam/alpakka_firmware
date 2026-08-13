@@ -32,6 +32,10 @@ void uart_listen_serial_do(bool limited) {
         info("UART: Calibrate\n");
         config_calibrate();
     }
+    if (input == 'Q') {
+        info("UART: Quick calibrate\n");
+        config_calibrate_quick();
+    }
     if (input == 'F') {
         info("UART: Reset to factory settings\n");
         config_reset_factory();
