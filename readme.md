@@ -47,6 +47,20 @@ DEVICE=alpakka_lite make
 DEVICE=alpakka_lite CFG_TICK_FREQUENCY=500 CFG_IMU_TICK_SAMPLES=64 make
 ```
 
+## Profile layers
+Each profile stores several complete binding sets ("layers"), swapped on the
+fly by a bindable action, and edited from the layer tabs on the app's profile
+page. The default is 2 layers per profile; `CFG_PROFILE_LAYERS` raises it, at
+the cost of 14 flash sectors and about 52 KB of RAM per extra layer (the RP2040
+build has no room for a third, `BOARD=pico2` does):
+```
+DEVICE=alpakka_lite BOARD=pico2 CFG_PROFILE_LAYERS=3 make
+```
+Layer 0 keeps the NVM slots profiles have always used, so changing this never
+disturbs profiles already stored. See the "Profile layers" section of
+[docs/ctrl_protocol.md](docs/ctrl_protocol.md) for the wire format and the
+switching semantics.
+
 ## Pinout
 GPIO assignments and wiring notes (including alternative boards such as the
 Waveshare RP2350-Zero) are documented in [docs/pinout.md](docs/pinout.md).

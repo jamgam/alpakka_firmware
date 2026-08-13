@@ -134,6 +134,12 @@ void hid_procedure_press(uint8_t procedure){
     if (procedure == PROC_SLEEP) power_dormant();
     if (procedure == PROC_GYRO_RECORD) webusb_gyro_record_toggle();
     if (procedure == PROC_GYRO_INVERT_X) gyro_invert_x_set(true);  // Hold to invert.
+    // Profile layers. Hold engages while pressed (released below), toggle
+    // latches on the press edge.
+    if (procedure == PROC_LAYER_HOLD_1) profile_set_layer(1, true);
+    if (procedure == PROC_LAYER_HOLD_2) profile_set_layer(2, true);
+    if (procedure == PROC_LAYER_TOGGLE_1) profile_toggle_layer(1);
+    if (procedure == PROC_LAYER_TOGGLE_2) profile_toggle_layer(2);
     // Scrollwheel alternative modes. (Used for example in Racing profile).
     if (procedure == PROC_ROTARY_MODE_0) rotary_set_mode(0);
     if (procedure == PROC_ROTARY_MODE_1) rotary_set_mode(1);
@@ -156,6 +162,8 @@ void hid_procedure_release(uint8_t procedure) {
     if (procedure == PROC_HOME) profile_set_home(false);
     if (procedure == PROC_HOME_GAMEPAD) profile_set_home_gamepad(false);
     if (procedure == PROC_GYRO_INVERT_X) gyro_invert_x_set(false);
+    if (procedure == PROC_LAYER_HOLD_1) profile_set_layer(1, false);
+    if (procedure == PROC_LAYER_HOLD_2) profile_set_layer(2, false);
 }
 
 void hid_press(uint8_t key) {

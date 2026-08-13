@@ -267,6 +267,16 @@
 // can continue past the wrist's range of motion by reversing the controller.
 #define PROC_GYRO_INVERT_X  PROC_INDEX + 44
 
+// Bindable: profile layers. HOLD swaps to the layer while the button is held
+// and drops back to the base layer on release; TOGGLE latches instead, and
+// triggering the same layer again returns to the base layer. Only layers below
+// CFG_PROFILE_LAYERS do anything; the rest are ignored.
+// PROC_INDEX + 53 (255) is the last usable procedure index, and is left free.
+#define PROC_LAYER_HOLD_1     PROC_INDEX + 46
+#define PROC_LAYER_HOLD_2     PROC_INDEX + 47
+#define PROC_LAYER_TOGGLE_1   PROC_INDEX + 48
+#define PROC_LAYER_TOGGLE_2   PROC_INDEX + 49
+
 // High indexes reserved for the local web tool (tools/ctrl-local).
 #define PROC_GYRO_STREAM_START  PROC_INDEX + 50
 #define PROC_GYRO_STREAM_STOP   PROC_INDEX + 51

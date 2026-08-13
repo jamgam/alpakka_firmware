@@ -23,9 +23,24 @@ uint8_t profile_active_index = -1;
 Protocol profile_protocol_was_changed = PROTOCOL_UNDEFINED;
 bool profile_reported_inputs = false;
 
+// Profile layers. Only the active profile's extra layers are kept as runtimes
+// (index 0 is unused, the base layer lives in profiles[]), so a layer swap is
+// just a change of which runtime gets reported, with no reload cost mid-game.
+Profile profile_layers[CFG_PROFILE_LAYERS];
+uint8_t profile_active_layer = 0;
+// Physical pin of the switch holding the active layer, PIN_NONE when the layer
+// was latched or engaged from a button with no hardware pin of its own.
+uint8_t layer_hold_pin = PIN_NONE;
+static void profile_check_layer_hold();
+static void profile_apply_layer(uint8_t target, uint8_t hold_pin);
+
 // Matrix reset.
 bool pending_reset = false;
 uint8_t pending_reset_keep;  // Action that must be kept between resets.
+// A layer swap resets the HID matrix but deliberately not the button runtimes:
+// the button holding the layer is mid-press, and clearing its state would make
+// it fire the layer action again on the next cycle, forever.
+bool pending_matrix_reset = false;
 
 // Home button.
 Button home;
@@ -421,38 +436,47 @@ void profile_reset_all_profiles() {
     for(uint8_t i=0; i<PROFILE_SLOTS; i++) {
         profiles[i].reset(&profiles[i]);
     }
+    for(uint8_t i=1; i<CFG_PROFILE_LAYERS; i++) {
+        profile_layers[i].reset(&profile_layers[i]);
+    }
+}
+
+// Front LED pattern that identifies the active profile. LED_NONE for indexes
+// with no pattern of their own (home and home-gamepad), which leaves whatever
+// the LEDs were showing untouched, as before.
+static uint8_t profile_led_mask() {
+    switch (profile_active_index) {
+        case 1: return LED_UP;
+        case 2: return LED_RIGHT;
+        case 3: return LED_DOWN;
+        case 4: return LED_LEFT;
+        case 5: return LED_TRIANGLE_UP;
+        case 6: return LED_TRIANGLE_RIGHT;
+        case 7: return LED_TRIANGLE_DOWN;
+        case 8: return LED_TRIANGLE_LEFT;
+        case 9: return LED_UP+LED_RIGHT;
+        case 10: return LED_RIGHT+LED_DOWN;
+        case 11: return LED_DOWN+LED_LEFT;
+        case 12: return LED_LEFT+LED_UP;
+        default: return LED_NONE;
+    }
 }
 
 void profile_update_leds() {
     if (profile_led_lock) return;
+    uint8_t mask = profile_led_mask();
     if (home_is_active) {
         led_static_mask(LED_ALL);
-        if (profile_active_index == 1) led_blink_mask(LED_UP);
-        if (profile_active_index == 2) led_blink_mask(LED_RIGHT);
-        if (profile_active_index == 3) led_blink_mask(LED_DOWN);
-        if (profile_active_index == 4) led_blink_mask(LED_LEFT);
-        if (profile_active_index == 5) led_blink_mask(LED_TRIANGLE_UP);
-        if (profile_active_index == 6) led_blink_mask(LED_TRIANGLE_RIGHT);
-        if (profile_active_index == 7) led_blink_mask(LED_TRIANGLE_DOWN);
-        if (profile_active_index == 8) led_blink_mask(LED_TRIANGLE_LEFT);
-        if (profile_active_index == 9) led_blink_mask(LED_UP+LED_RIGHT);
-        if (profile_active_index == 10) led_blink_mask(LED_RIGHT+LED_DOWN);
-        if (profile_active_index == 11) led_blink_mask(LED_DOWN+LED_LEFT);
-        if (profile_active_index == 12) led_blink_mask(LED_LEFT+LED_UP);
+        if (mask) led_blink_mask(mask);
+        led_set_mode(LED_MODE_BLINK);
+    } else if (profile_active_layer) {
+        // On an extra layer the profile pattern blinks instead of sitting
+        // steady, so it is obvious the controller is not on its base bindings.
+        led_static_mask(LED_NONE);
+        if (mask) led_blink_mask(mask);
         led_set_mode(LED_MODE_BLINK);
     } else {
-        if (profile_active_index == 1) led_idle_mask(LED_UP);
-        if (profile_active_index == 2) led_idle_mask(LED_RIGHT);
-        if (profile_active_index == 3) led_idle_mask(LED_DOWN);
-        if (profile_active_index == 4) led_idle_mask(LED_LEFT);
-        if (profile_active_index == 5) led_idle_mask(LED_TRIANGLE_UP);
-        if (profile_active_index == 6) led_idle_mask(LED_TRIANGLE_RIGHT);
-        if (profile_active_index == 7) led_idle_mask(LED_TRIANGLE_DOWN);
-        if (profile_active_index == 8) led_idle_mask(LED_TRIANGLE_LEFT);
-        if (profile_active_index == 9) led_idle_mask(LED_UP+LED_RIGHT);
-        if (profile_active_index == 10) led_idle_mask(LED_RIGHT+LED_DOWN);
-        if (profile_active_index == 11) led_idle_mask(LED_DOWN+LED_LEFT);
-        if (profile_active_index == 12) led_idle_mask(LED_LEFT+LED_UP);
+        if (mask) led_idle_mask(mask);
         led_set_mode(LED_MODE_IDLE);
     }
 }
@@ -492,8 +516,16 @@ void profile_report_active() {
         #endif
         power_restart();
     }
+    // Drop a layer whose switch was released before anything is reported.
+    profile_check_layer_hold();
     // Reset all profiles (state) if needed.
     if (pending_reset) profile_reset_all();
+    // A layer swap only clears the outputs (see pending_matrix_reset): actions
+    // held across the swap are released, and resume on the next press.
+    if (pending_matrix_reset) {
+        hid_matrix_reset(0);
+        pending_matrix_reset = false;
+    }
     // Report active profile.
     Profile* profile = profile_get_active(false);
     profile_reported_inputs = false;
@@ -508,6 +540,11 @@ void profile_reset_home_sleep(bool now) {
 
 void profile_set_home(bool state) {
     info("Profile: Home %s\n", state ? "on" : "off");
+    // The home button is not part of any profile runtime, so it keeps working
+    // on every layer. Dropping the layer here makes it the guaranteed way back
+    // to the base bindings if a layer was engaged from a button the layer
+    // itself does not bind.
+    if (state) profile_apply_layer(0, PIN_NONE);
     home_is_active = state;
     if (state) {
         led_static_mask(LED_ALL);
@@ -535,6 +572,34 @@ void profile_set_home_virtual_press() {
     home.virtual_press = true;
 }
 
+// Load the runtimes for the extra layers of the profile that is becoming
+// active. Done on the profile switch (not on the layer swap) so that engaging
+// a layer mid-game costs nothing.
+static void profile_load_active_layers() {
+    for(uint8_t layer=1; layer<CFG_PROFILE_LAYERS; layer++) {
+        Profile *runtime = &profile_layers[layer];
+        runtime->load_from_config(
+            runtime,
+            config_profile_read(ctrl_profile_index(profile_active_index, layer))
+        );
+    }
+}
+
+void profile_load_runtime(uint8_t index) {
+    uint8_t profile = ctrl_profile_of(index);
+    uint8_t layer = ctrl_layer_of(index);
+    if (profile >= PROFILE_SLOTS || layer >= CFG_PROFILE_LAYERS) return;
+    Profile *runtime;
+    if (!layer) {
+        runtime = &profiles[profile];
+    } else {
+        // Extra layers only have a runtime while their profile is active.
+        if (profile != profile_active_index) return;
+        runtime = &profile_layers[layer];
+    }
+    runtime->load_from_config(runtime, config_profile_read(index));
+}
+
 void profile_set_active(uint8_t index) {
     // Reset hold-to-sleep countdown if user changes profile.
     profile_reset_home_sleep(true);
@@ -542,10 +607,64 @@ void profile_set_active(uint8_t index) {
     if (index != profile_active_index) {
         info("Profile: Profile %i\n", index);
         profile_active_index = index;
+        // A layer is a property of the profile it belongs to, so switching
+        // profiles always lands on the new profile's base layer.
+        profile_active_layer = 0;
+        profile_load_active_layers();
         config_set_profile(index);
     }
     // Update frontal leds.
     profile_update_leds();
+}
+
+uint8_t profile_get_active_layer() {
+    return profile_active_layer;
+}
+
+static void profile_apply_layer(uint8_t target, uint8_t hold_pin) {
+    if (target == profile_active_layer) return;
+    info("Profile: Layer %i\n", target);
+    profile_active_layer = target;
+    layer_hold_pin = hold_pin;
+    pending_matrix_reset = true;
+    // The app tracks the active layer through the same share as the profile.
+    webusb_set_pending_config_share(ACTIVE_PROFILE);
+    profile_update_leds();
+}
+
+void profile_set_layer(uint8_t layer, bool state) {
+    if (layer == 0 || layer >= CFG_PROFILE_LAYERS) return;
+    if (state) {
+        // Remember the physical switch engaging the layer, so the layer can be
+        // dropped from the release of that switch alone (profile_check_layer_
+        // hold). Passthrough-driven buttons have no pin to watch, and rely on
+        // the layer carrying the same binding, which it does unless the user
+        // clears it: layers start as a copy of the base layer.
+        uint8_t pin = button_reporting ? button_reporting->pin : PIN_NONE;
+        if (pin >= PIN_GROUP_SPECIAL) pin = PIN_NONE;
+        profile_apply_layer(layer, pin);
+    } else {
+        // A release only drops the layer it engaged, so overlapping layer
+        // holds cannot strand the controller on a layer nobody is holding.
+        if (profile_active_layer != layer) return;
+        profile_apply_layer(0, PIN_NONE);
+    }
+}
+
+void profile_toggle_layer(uint8_t layer) {
+    if (layer == 0 || layer >= CFG_PROFILE_LAYERS) return;
+    // Latched, so no pin is watched: the layer stays until triggered again.
+    profile_apply_layer(profile_active_layer == layer ? 0 : layer, PIN_NONE);
+}
+
+// Drop a held layer as soon as the switch that engaged it is released, even if
+// the layer itself does not bind the layer key. Without this the release edge
+// would have to come from the layer's own runtime, and clearing that binding
+// would strand the controller on the layer.
+static void profile_check_layer_hold() {
+    if (layer_hold_pin == PIN_NONE) return;
+    if (button_pin_is_pressed(layer_hold_pin)) return;
+    profile_apply_layer(0, PIN_NONE);
 }
 
 Profile* profile_get_active(bool strict) {
@@ -554,6 +673,7 @@ Profile* profile_get_active(bool strict) {
     } else {
         if (home_is_active) return &profiles[PROFILE_HOME];
         else if (home_gamepad_is_active) return &profiles[PROFILE_HOME_GAMEPAD];
+        else if (profile_active_layer) return &profile_layers[profile_active_layer];
         else return &profiles[profile_active_index];
     }
 }
@@ -602,6 +722,11 @@ void profile_init() {
     for(uint8_t i=0; i<PROFILE_SLOTS; i++) {
         profiles[i] = Profile_();
         profiles[i].load_from_config(&(profiles[i]), config_profile_read(i));
+    }
+    // Layer runtimes get their methods once here; their bindings are (re)loaded
+    // by profile_set_active, for whichever profile is active.
+    for(uint8_t i=1; i<CFG_PROFILE_LAYERS; i++) {
+        profile_layers[i] = Profile_();
     }
     profile_set_active(config_get_profile());
 }

@@ -15,6 +15,18 @@
 #define CTRL_GYRO_RWS_FACTOR 0.05
 #define CTRL_GYRO_SMOOTHING_FACTOR 0.5  // Threshold step, in dps.
 
+// Profile layers (custom Alpakka Lite extension). Every message that carries a
+// profile index (SECTION_GET / SECTION_SET / SECTION_SHARE, PROFILE_OVERWRITE,
+// the ACTIVE_PROFILE config share) uses the low nibble for the profile and the
+// high nibble for the layer. Layer 0 is the base layer, so messages produced
+// before layers existed decode unchanged.
+#define CTRL_PROFILE_MASK 0x0F
+#define CTRL_LAYER_SHIFT 4
+#define ctrl_profile_of(index) ((uint8_t)((index) & CTRL_PROFILE_MASK))
+#define ctrl_layer_of(index) ((uint8_t)((index) >> CTRL_LAYER_SHIFT))
+#define ctrl_profile_index(profile, layer) \
+    ((uint8_t)(((layer) << CTRL_LAYER_SHIFT) | ((profile) & CTRL_PROFILE_MASK)))
+
 typedef enum _Ctrl_protocol_flags {
     CTRL_FLAG_NONE = 1,
     CTRL_FLAG_WIRELESS,
@@ -55,6 +67,7 @@ typedef enum Ctrl_cfg_type_enum {
     GYRO_ACCEL_CURVE,
     SCROLL_BUTTONS,
     ACTIVE_PROFILE,
+    PROFILE_LAYERS,
 } Ctrl_cfg_type;
 
 typedef enum CtrlSectionType_enum {
@@ -318,8 +331,10 @@ typedef union _CtrlSection {
     CtrlExtraButtonsAux extra_buttons_aux;
 } CtrlSection;
 
+#define CTRL_SECTIONS_LEN 64
+
 typedef struct _CtrlProfile {
-    CtrlSection sections[64];
+    CtrlSection sections[CTRL_SECTIONS_LEN];
 } CtrlProfile;
 
 Ctrl ctrl_empty();

@@ -90,6 +90,11 @@ if(DEFINED CFG_IMU_TICK_SAMPLES)
     target_compile_definitions(${PROJECT} PUBLIC CFG_IMU_TICK_SAMPLES=${CFG_IMU_TICK_SAMPLES})
 endif()
 
+if(DEFINED CFG_PROFILE_LAYERS)
+    message(STATUS "CFG_PROFILE_LAYERS=${CFG_PROFILE_LAYERS}")
+    target_compile_definitions(${PROJECT} PUBLIC CFG_PROFILE_LAYERS=${CFG_PROFILE_LAYERS})
+endif()
+
 target_link_libraries(${PROJECT} PRIVATE
     pico_stdlib
     pico_time

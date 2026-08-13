@@ -76,6 +76,16 @@ void profile_set_home(bool state);
 void profile_set_home_gamepad(bool state);
 void profile_set_home_virtual_press();
 void profile_set_active(uint8_t index);
+// Profile layers. Only the layers of the active profile are kept as runtimes,
+// so switching profiles reloads them and switching layers is just a swap of
+// which runtime the main loop reports.
+void profile_set_layer(uint8_t layer, bool state);
+void profile_toggle_layer(uint8_t layer);
+uint8_t profile_get_active_layer();
+// Reload the runtime for a wire profile index (layer in the high nibble), if
+// that index currently has one. No-op for layers of a non-active profile,
+// which are loaded when their profile becomes active.
+void profile_load_runtime(uint8_t index);
 void profile_set_lock_leds(bool lock);
 void profile_set_reported_inputs(bool value);
 void profile_notify_protocol_changed(Protocol protocol);

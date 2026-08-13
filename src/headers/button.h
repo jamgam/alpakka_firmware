@@ -56,3 +56,7 @@ Button Button_from_ctrl(
     uint8_t pin,
     CtrlSection section
 );
+
+// Button currently being reported, NULL outside of a button report.
+extern Button *button_reporting;
+bool button_pin_is_pressed(uint8_t pin);

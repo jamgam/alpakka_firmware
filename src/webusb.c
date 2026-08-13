@@ -200,19 +200,37 @@ void webusb_handle_config_get(Ctrl_cfg_type key) {
     webusb_pending_config_share = key;
 }
 
+// Both indexes come straight off the wire, so they are checked before they are
+// used to address the profile cache: the profile index has to name a profile
+// and a layer this build stores, and the section index has to be inside the
+// section table.
+static bool webusb_section_addr_valid(uint8_t profileIndex, uint8_t sectionIndex) {
+    if (!config_profile_index_valid(profileIndex)) {
+        warn("WebUSB: Profile index %i out of range\n", profileIndex);
+        return false;
+    }
+    if (sectionIndex >= CTRL_SECTIONS_LEN) {
+        warn("WebUSB: Section index %i out of range\n", sectionIndex);
+        return false;
+    }
+    return true;
+}
+
 void webusb_handle_section_get(uint8_t profile, uint8_t section) {
+    if (!webusb_section_addr_valid(profile, section)) return;
     webusb_pending_profile_share = profile;
     webusb_pending_section_share = section;
 }
 
 void webusb_handle_section_set(uint8_t profileIndex, uint8_t sectionIndex, uint8_t section[58]) {
     debug("WebUSB: Handle profile SET %i %i\n", profileIndex, sectionIndex);
-    // Update profile in config.
+    if (!webusb_section_addr_valid(profileIndex, sectionIndex)) return;
+    // Update profile in config. The index carries the layer in its high
+    // nibble, so this addresses the right layer of the right profile.
     CtrlProfile *profile_cfg = config_profile_read(profileIndex);
     memcpy(&profile_cfg->sections[sectionIndex], section, sizeof(CtrlSection));
     // Update profile runtime.
-    Profile *profile = profile_get(profileIndex);
-    profile->load_from_config(profile, profile_cfg);
+    profile_load_runtime(profileIndex);
     config_profile_set_sync(profileIndex, false);
     // Send back data as confirmation.
     webusb_pending_profile_share = profileIndex;
@@ -244,7 +262,14 @@ void webusb_handle(Ctrl ctrl) {
         );
     }
     if (ctrl.message_type == PROFILE_OVERWRITE) {
-        config_profile_overwrite(ctrl.payload[0], ctrl.payload[1]);
+        int8_t indexFrom = (int8_t)ctrl.payload[1];
+        bool valid = config_profile_index_valid(ctrl.payload[0]) && (
+            // Negative sources are built-in default numbers, not slots.
+            indexFrom < 0 || config_profile_index_valid(indexFrom)
+        );
+        if (valid) config_profile_overwrite(ctrl.payload[0], indexFrom);
+        else warn("WebUSB: Profile overwrite %i -> %i out of range\n",
+            indexFrom, ctrl.payload[0]);
     }
 }
 

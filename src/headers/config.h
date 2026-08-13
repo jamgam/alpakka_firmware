@@ -19,6 +19,18 @@
 #define NVM_PROFILE_SIZE 4096
 #define NVM_PROFILE_SLOTS 14
 
+// Profile layers: each profile has CFG_PROFILE_LAYERS full copies of its
+// sections, and a bindable action swaps between them on the fly (see
+// docs/ctrl_protocol.md). Layer 0 is the base layer and keeps the original NVM
+// slots, so raising this never disturbs profiles already stored. Each extra
+// layer costs 14 more flash sectors and ~52 KB of the RAM profile cache, which
+// is why the default is the minimum that makes the feature useful; the RP2040
+// build cannot fit a third layer, the RP2350 can (BOARD=pico2).
+#ifndef CFG_PROFILE_LAYERS
+    #define CFG_PROFILE_LAYERS 2
+#endif
+#define NVM_PROFILE_TOTAL_SLOTS (NVM_PROFILE_SLOTS * CFG_PROFILE_LAYERS)
+
 #define NVM_CONFIG_VERSION        ((MAJOR * 1) + (MINOR * 1) + (PATCH * 1))
 #define NVM_HOME_PROFILE_VERSION  ((MAJOR * 1) + (MINOR * 1) + (PATCH * 0))
 #define NVM_PROFILE_VERSION       ((MAJOR * 1) + (MINOR * 0) + (PATCH * 0))
@@ -196,7 +208,9 @@ uint8_t config_get_scroll_notches();
 uint8_t config_get_scroll_flick_min_ms();
 uint8_t config_get_scroll_flick_max_ms();
 
-// Profiles.
+// Profiles. The index is a wire profile index: the profile in the low nibble
+// and the layer in the high one (see ctrl.h), so plain 0-13 indexes keep
+// addressing the base layer.
 uint8_t config_get_profile();
 void config_set_profile(uint8_t profile);
 CtrlProfile* config_profile_read(uint8_t index);
@@ -204,6 +218,9 @@ void config_profile_write(uint8_t index);
 void config_profile_set_sync(uint8_t index, bool state);
 void config_profile_default_all();
 void config_profile_default(uint8_t indexTo, int8_t indexFrom);
+void config_profile_default_layer(uint8_t index);
+uint8_t config_profile_slot(uint8_t index);
+bool config_profile_index_valid(uint8_t index);
 void config_profile_default_home(CtrlProfile *profile);
 void config_profile_default_fps_fusion(CtrlProfile *profile);
 void config_profile_default_fps_wasd(CtrlProfile *profile);

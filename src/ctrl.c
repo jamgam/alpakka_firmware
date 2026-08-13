@@ -5,6 +5,7 @@
 #include <string.h>
 #include "ctrl.h"
 #include "config.h"
+#include "profile.h"
 #include "version.h"
 #include "logging.h"
 
@@ -168,9 +169,19 @@ Ctrl ctrl_config_share(uint8_t index) {
         }
     }
     else if (index == ACTIVE_PROFILE) {
-        // Share-only: pushed unsolicited when the user switches profiles on
-        // the controller, so the app can track it live.
-        ctrl.payload[1] = config_get_profile();
+        // Share-only: pushed unsolicited when the user switches profiles or
+        // layers on the controller, so the app can track both live. Encoded
+        // like every other profile index (layer in the high nibble), so an app
+        // that predates layers still reads the profile out of it.
+        ctrl.payload[1] = ctrl_profile_index(
+            config_get_profile(),
+            profile_get_active_layer()
+        );
+    }
+    else if (index == PROFILE_LAYERS) {
+        // Share-only: how many layers this build stores per profile, so the
+        // app can render exactly that many layer tabs.
+        ctrl.payload[1] = CFG_PROFILE_LAYERS;
     }
     else if (index == SCROLL_BUTTONS) {
         // Getters resolve zeros to effective defaults, so the app always

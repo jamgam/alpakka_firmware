@@ -63,6 +63,10 @@ Custom procedures added by this firmware (mirrored in the app's `hid.ts`):
 | PROC_GYRO_STREAM_START | PROC_INDEX + 50 | Start the untimed gyro stream (see the Gyro STREAM message). |
 | PROC_GYRO_STREAM_STOP  | PROC_INDEX + 51 | Stop the untimed gyro stream. |
 | PROC_GYRO_RECORD       | PROC_INDEX + 52 | Bindable: toggle a timed gyro recording (see the Gyro STREAM message). |
+| PROC_LAYER_HOLD_1      | PROC_INDEX + 46 | Bindable: engage profile layer 1 while held (see Profile layers). |
+| PROC_LAYER_HOLD_2      | PROC_INDEX + 47 | Bindable: engage profile layer 2 while held. |
+| PROC_LAYER_TOGGLE_1    | PROC_INDEX + 48 | Bindable: latch profile layer 1 on, or back off if it is already on. |
+| PROC_LAYER_TOGGLE_2    | PROC_INDEX + 49 | Bindable: latch profile layer 2. |
 
 ### Config index
 | Key                       | Index |
@@ -80,6 +84,7 @@ Custom procedures added by this firmware (mirrored in the app's `hid.ts`):
 | GYRO_ACCEL_CURVE          | 11
 | SCROLL_BUTTONS            | 12
 | ACTIVE_PROFILE            | 13
+| PROFILE_LAYERS            | 14
 
 `GYRO_ACCEL_CURVE` payload: preset byte is the mode (0 = off, 1 = linear ramp),
 followed by 6 value bytes: slow multiplier &times;10, fast multiplier &times;10,
@@ -100,9 +105,15 @@ per-profile override lives in the profile meta section (see below) and wins
 over the global mode.
 
 `ACTIVE_PROFILE` is share-only: the preset byte of the `CONFIG_SHARE` is the
-index of the profile currently active on the controller. Besides answering
+index of the profile currently active on the controller, encoded as a profile
+index (layer in the high nibble, see Profile layers). Besides answering
 `CONFIG_GET`, the firmware pushes it unsolicited whenever the user switches
-profiles on the controller.
+profiles or layers on the controller.
+
+`PROFILE_LAYERS` is share-only: the preset byte is how many layers per profile
+this firmware build stores (`CFG_PROFILE_LAYERS`, at least 1). The app uses it
+to know how many layers it can address. A controller that does not answer this
+key predates layers and has one layer per profile.
 
 ### Section index
 | Key              | Index |
@@ -286,6 +297,8 @@ Direction: `Controller` <- `App`
 | Version | Device Id | Message type | Payload size | Payload       | Payload
 |         |           | SECTION_GET  | 2            | PROFILE INDEX | SECTION INDEX
 
+Profile index carries the layer in its high nibble (see Profile layers).
+
 ## Section SET message
 Change the value of some specific profile section.
 
@@ -296,6 +309,8 @@ Direction: `Controller` <- `App`
 | Version | Device Id | Message type | Payload size | Payload       | Payload       | Payload
 |         |           | SECTION_SET  | 58           | PROFILE INDEX | SECTION INDEX | SECTION DATA
 
+Profile index carries the layer in its high nibble (see Profile layers).
+
 ## Section SHARE message
 Notify the current value of some specific profile section.
 
@@ -305,6 +320,8 @@ Direction: `Controller` -> `App`
 | -       | -         | -              | -            | -             | -             | -    |
 | Version | Device Id | Message type   | Payload size | Payload       | Payload       | Payload
 |         |           | SECTION_SHARE  | 58           | PROFILE INDEX | SECTION INDEX | SECTION DATA
+
+Profile index carries the layer in its high nibble (see Profile layers).
 
 ### Gyro settings section data
 
@@ -376,6 +393,68 @@ Direction: `App` -> `Controller`
 **Profile To:** The target profile slot index to be overwritten (1 to 12).
 
 **Profile From:** The profile index to be used as data source. Positive values (1, 12) to use another profile from memory as is. Negative values (-1 to -9) to use profile built-in defaults.
+
+Both are profile indexes, so this message doubles as the copy-between-layers
+operation: overwriting `(profile 3, layer 1)` from `(profile 3, layer 0)`
+reseeds a layer from the base one. The target profile keeps its name. The
+firmware persists the result and reloads the affected runtime, so the copy
+takes effect immediately and survives a reboot.
+
+## Profile layers
+
+Every profile stores `CFG_PROFILE_LAYERS` complete copies of its sections — its
+layers — and a bindable action swaps between them on the fly, so one profile can
+carry a whole alternate binding set behind a modifier button. Layer 0 is the
+base layer.
+
+Every message field that carries a profile index encodes the layer in the high
+nibble and the profile in the low one:
+
+```
+profile index byte = (layer << 4) | profile
+```
+
+This covers `SECTION_GET`, `SECTION_SET`, `SECTION_SHARE` (both the message
+payload and the profile-index byte inside the section data), `PROFILE_OVERWRITE`
+and the `ACTIVE_PROFILE` config share. Layer 0 leaves the byte exactly as it was
+before layers existed, so stored profiles, saved `.ctrl` blobs and older
+app/firmware combinations keep working unchanged. Profile indexes are therefore
+limited to 0-15, and the layer count to 8 (`PROFILE_OVERWRITE` reads its source
+as a signed byte, and negative means "built-in default").
+
+In NVM the layers are stored as whole extra banks of profile slots after the
+base one, so raising `CFG_PROFILE_LAYERS` never disturbs profiles already
+stored. Each extra layer costs 14 more flash sectors and about 52 KB of the RAM
+profile cache, which is why the shipped default is 2 (base plus one extra); the
+RP2040 build has no room for a third, the RP2350 (`BOARD=pico2`) does.
+
+A layer that has never been written comes up as a copy of the profile's base
+layer, so engaging a fresh layer behaves exactly like the base layer instead of
+leaving the controller with no bindings.
+
+### Switching layers
+
+`PROC_LAYER_HOLD_*` engages a layer while the button is held; `PROC_LAYER_TOGGLE_*`
+latches it until triggered again. Switching profiles always lands on the new
+profile's base layer, and holding home returns to the base layer — home is not
+part of any profile runtime, so it works from every layer and is the guaranteed
+way back.
+
+Only the active profile's layers are kept as runtimes, so a layer swap costs
+nothing at runtime; changing profiles reloads them. On the swap the HID state
+matrix is cleared, so actions held across a layer change are released and resume
+on the next press. Button runtimes are deliberately *not* reset: the button
+holding the layer is mid-press, and clearing its state would make it re-fire the
+layer action every cycle.
+
+A layer engaged from a physical switch is dropped as soon as that switch is
+released, whether or not the layer binds the layer key itself. Buttons driven by
+Tegenaria passthrough have no pin of their own to watch, so for those the
+release edge comes from the layer's own copy of the binding — which exists
+unless it was deliberately cleared, since layers start as a copy of the base.
+
+While a non-base layer is active the front LEDs blink the profile's pattern
+instead of showing it steady.
 
 ## Gyro STREAM message
 Batched gyro samples for recording. Enabled and disabled with the

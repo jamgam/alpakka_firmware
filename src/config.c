@@ -30,9 +30,25 @@ _Static_assert(
 Config config_cache;
 bool config_cache_synced = true;
 
-// Profiles.
-CtrlProfile config_profile_cache[NVM_PROFILE_SLOTS];
-bool config_profile_cache_synced[NVM_PROFILE_SLOTS] = {0,};
+// The layered profile slots must still land inside the flash chip. Slot 0 sits
+// one profile-sized block after the config block, so the region spans
+// NVM_PROFILE_TOTAL_SLOTS + 1 blocks.
+_Static_assert(
+    NVM_CONFIG_ADDR + (NVM_PROFILE_SIZE * (NVM_PROFILE_TOTAL_SLOTS + 1)) <= PICO_FLASH_SIZE_BYTES,
+    "Profile NVM region does not fit in flash, lower CFG_PROFILE_LAYERS"
+);
+// The layer travels in the high nibble of the wire profile index, so a profile
+// index has to stay inside the low nibble.
+_Static_assert(
+    NVM_PROFILE_SLOTS <= (CTRL_PROFILE_MASK + 1),
+    "Profile slots do not fit in the profile-index nibble"
+);
+
+// Profiles. Cache and NVM are addressed by linear slot (see
+// config_profile_slot): layer 0 occupies slots 0..NVM_PROFILE_SLOTS-1, so the
+// base layer keeps the addresses it had before layers existed.
+CtrlProfile config_profile_cache[NVM_PROFILE_TOTAL_SLOTS];
+bool config_profile_cache_synced[NVM_PROFILE_TOTAL_SLOTS] = {0,};
 
 // Misc.
 uint8_t config_tune_mode = 0;
@@ -47,37 +63,64 @@ void config_load() {
     nvm_read(NVM_CONFIG_ADDR, (uint8_t*)&config_cache, NVM_CONFIG_SIZE);
 }
 
+// Does this wire profile index address a profile and a layer this build has?
+// Messages carrying anything else are dropped at the WebUSB boundary rather
+// than folded onto a valid slot, which would silently write the wrong profile.
+bool config_profile_index_valid(uint8_t index) {
+    return ctrl_profile_of(index) < NVM_PROFILE_SLOTS
+        && ctrl_layer_of(index) < CFG_PROFILE_LAYERS;
+}
+
+// Wire profile index (profile in the low nibble, layer in the high one) to the
+// linear cache / NVM slot. Layers are stored as whole extra banks of profiles
+// after the base one, so layer 0 maps to the pre-layers slot numbering. The
+// clamp is a memory-safety backstop only; callers validate first.
+uint8_t config_profile_slot(uint8_t index) {
+    uint8_t profile = ctrl_profile_of(index);
+    uint8_t layer = ctrl_layer_of(index);
+    if (profile >= NVM_PROFILE_SLOTS) profile = 0;
+    if (layer >= CFG_PROFILE_LAYERS) layer = 0;
+    return (layer * NVM_PROFILE_SLOTS) + profile;
+}
+
 void config_profile_clear_cache(uint8_t index) {
+    uint8_t slot = config_profile_slot(index);
     debug("Config: Clear profile %i cache\n", index);
-    memset(&config_profile_cache[index], 0, sizeof(CtrlProfile));
+    memset(&config_profile_cache[slot], 0, sizeof(CtrlProfile));
 }
 
 void config_profile_load(uint8_t index) {
+    uint8_t slot = config_profile_slot(index);
+    uint8_t layer = ctrl_layer_of(index);
     debug("Config: Profile %i load from NVM\n", index);
     // Nuke cache.
     config_profile_clear_cache(index);
     // Load NVM into cache.
-    uint32_t addr = NVM_CONFIG_ADDR + (NVM_PROFILE_SIZE * (index+1));
-    nvm_read(addr, (uint8_t*)&config_profile_cache[index], sizeof(CtrlProfile));
+    uint32_t addr = NVM_CONFIG_ADDR + (NVM_PROFILE_SIZE * (slot+1));
+    nvm_read(addr, (uint8_t*)&config_profile_cache[slot], sizeof(CtrlProfile));
     // Check if loaded profile is valid, otherwise load default.
-    CtrlProfileMeta meta = config_profile_cache[index].sections[SECTION_META].meta;
+    CtrlProfileMeta meta = config_profile_cache[slot].sections[SECTION_META].meta;
     if (meta.control_byte != NVM_CONTROL_BYTE) {
         debug("Config: Profile %i not found\n", index);
-        config_profile_default(index, index);
+        if (layer) config_profile_default_layer(index);
+        else config_profile_default(index, ctrl_profile_of(index));
     }
     uint32_t version = (
         (meta.version_major * 1000000) +
         (meta.version_minor * 1000) +
         (meta.version_patch)
     );
-    bool profileIsHome = index == 0;
+    bool profileIsHome = ctrl_profile_of(index) == 0;
     uint32_t min_version = profileIsHome ? NVM_HOME_PROFILE_VERSION : NVM_PROFILE_VERSION;
     if (version < min_version) {
         debug("Config: Profile %i incompatible version (%lu)\n", index, version);
-        config_profile_default(index, index);
+        // Layers are reloaded after their base layer, so by now the base is
+        // already at the running version and is the right thing to copy.
+        if (layer) config_profile_default_layer(index);
+        else config_profile_default(index, ctrl_profile_of(index));
     }
     // Tag as synced.
-    config_profile_cache_synced[index] = true;
+    config_profile_cache_synced[slot] = true;
 }
 
 Config* config_read() {
@@ -88,7 +131,7 @@ Config* config_read() {
 
 CtrlProfile* config_profile_read(uint8_t index) {
     // Get a profile from cache.
-    return &(config_profile_cache[index]);
+    return &(config_profile_cache[config_profile_slot(index)]);
 }
 
 void config_write() {
@@ -100,15 +143,22 @@ void config_write() {
 
 void config_profile_write(uint8_t index) {
     // Write a profile from cache to NVM.
+    uint8_t slot = config_profile_slot(index);
     info("NVM: Profile %i write\n", index);
-    uint32_t addr = NVM_CONFIG_ADDR + (NVM_PROFILE_SIZE * (index+1));
-    nvm_write(addr, (uint8_t*)&config_profile_cache[index], NVM_PROFILE_SIZE);
-    config_profile_cache_synced[index] = true;
+    uint32_t addr = NVM_CONFIG_ADDR + (NVM_PROFILE_SIZE * (slot+1));
+    nvm_write(addr, (uint8_t*)&config_profile_cache[slot], NVM_PROFILE_SIZE);
+    config_profile_cache_synced[slot] = true;
 }
 
 void config_profile_set_sync(uint8_t index, bool state) {
     // Flag a profile as synced or unsynced.
-    config_profile_cache_synced[index] = state;
+    config_profile_cache_synced[config_profile_slot(index)] = state;
+}
+
+// Linear slot back to the wire profile index, for the loops that walk every
+// stored profile.
+static uint8_t config_profile_index_of_slot(uint8_t slot) {
+    return ctrl_profile_index(slot % NVM_PROFILE_SLOTS, slot / NVM_PROFILE_SLOTS);
 }
 
 void config_sync() {
@@ -123,9 +173,9 @@ void config_sync() {
     }
     // Sync profiles.
     #ifdef DEVICE_IS_ALPAKKA
-        for(uint8_t i=0; i<NVM_PROFILE_SLOTS; i++) {
+        for(uint8_t i=0; i<NVM_PROFILE_TOTAL_SLOTS; i++) {
             if (!config_profile_cache_synced[i]) {
-                config_profile_write(i);
+                config_profile_write(config_profile_index_of_slot(i));
             }
         }
     #endif
@@ -639,6 +689,21 @@ void config_alert_if_not_calibrated() {
     }
 }
 
+// A layer that has never been written comes up as a copy of the profile's base
+// layer, so engaging it before it has been edited behaves exactly like the base
+// layer instead of leaving the controller dead. The app's copy-from-layer
+// control does the same thing on demand.
+void config_profile_default_layer(uint8_t index) {
+    uint8_t profile = ctrl_profile_of(index);
+    info("Config: Profile %i layer %i init from base layer\n", profile, ctrl_layer_of(index));
+    memcpy(
+        config_profile_read(index),
+        config_profile_read(ctrl_profile_index(profile, 0)),
+        sizeof(CtrlProfile)
+    );
+    config_profile_write(index);
+}
+
 void config_profile_default(uint8_t indexTo, int8_t indexFrom) {
     info("Config: Profile %i init from default %i\n", indexTo, indexFrom);
     config_profile_clear_cache(indexTo);
@@ -657,10 +722,11 @@ void config_profile_default(uint8_t indexTo, int8_t indexFrom) {
     if (indexFrom == 12) config_profile_default_custom(         &(config_profile_cache[indexTo]));
     if (indexFrom == 13) config_profile_default_console_legacy( &(config_profile_cache[indexTo]));
     // Add number to the name of the default custom profiles.
-    if (indexTo >= 9 && indexTo<=12) {
-        char *name = config_profile_cache[indexTo].sections[SECTION_META].meta.name;
+    uint8_t profileTo = ctrl_profile_of(indexTo);
+    if (profileTo >= 9 && profileTo<=12) {
+        char *name = config_profile_read(indexTo)->sections[SECTION_META].meta.name;
         char custom_name[9];  // Custom=6 +space +digit +nullterm.
-        snprintf(custom_name, 9, "Custom %i", indexTo-8);
+        snprintf(custom_name, 9, "Custom %i", profileTo-8);
         memcpy(name, custom_name, sizeof(custom_name));
     }
     // Save in NVM.
@@ -669,16 +735,27 @@ void config_profile_default(uint8_t indexTo, int8_t indexFrom) {
 
 void config_profile_default_all() {
     debug("Config: Init all profiles from defaults\n");
+    // Base layer first: the extra layers are seeded from it.
     for(uint8_t i=0; i<NVM_PROFILE_SLOTS; i++) {
         config_profile_default(i, i);
     }
+    for(uint8_t layer=1; layer<CFG_PROFILE_LAYERS; layer++) {
+        for(uint8_t i=0; i<NVM_PROFILE_SLOTS; i++) {
+            config_profile_default_layer(ctrl_profile_index(i, layer));
+        }
+    }
 }
 
+// Both indexes are wire profile indexes, so this doubles as the copy-between-
+// layers operation: overwriting (profile 3, layer 1) from (profile 3, layer 0)
+// reseeds a layer from the base one. Negative indexFrom still means "built-in
+// default number -indexFrom", which is why the layer nibble must stay small
+// enough to keep a copy source positive (CFG_PROFILE_LAYERS <= 8).
 void config_profile_overwrite(uint8_t indexTo, int8_t indexFrom) {
     debug("Config: Profile overwrite %i -> %i\n", indexFrom, indexTo);
     // Remember name.
     char name[24];
-    CtrlProfileMeta *meta = &(config_profile_cache[indexTo]).sections[SECTION_META].meta;
+    CtrlProfileMeta *meta = &config_profile_read(indexTo)->sections[SECTION_META].meta;
     memcpy(name, meta->name, 24);
     // From default.
     if (indexFrom < 0) {
@@ -687,19 +764,27 @@ void config_profile_overwrite(uint8_t indexTo, int8_t indexFrom) {
     // From other profile slot.
     if (indexFrom > 0) {
         memcpy(
-            &config_profile_cache[indexTo],
-            &config_profile_cache[indexFrom],
+            config_profile_read(indexTo),
+            config_profile_read(indexFrom),
             sizeof(CtrlProfile)
         );
     }
     // Restore name.
     memcpy(meta->name, name, 24);
+    // Persist and take the copy into use: without this the overwritten profile
+    // only lived in the cache until something else marked it dirty, and the
+    // controller kept reporting the pre-overwrite bindings until a reboot.
+    config_profile_set_sync(indexTo, false);
+    profile_load_runtime(indexTo);
 }
 
 void config_init_profiles_from_nvm() {
     info("NVM: Loading profiles\n");
-    for(uint8_t i=0; i<NVM_PROFILE_SLOTS; i++) {
-        config_profile_load(i);
+    // Base layer first, since a missing extra layer is seeded from it.
+    for(uint8_t layer=0; layer<CFG_PROFILE_LAYERS; layer++) {
+        for(uint8_t i=0; i<NVM_PROFILE_SLOTS; i++) {
+            config_profile_load(ctrl_profile_index(i, layer));
+        }
     }
 }
 
