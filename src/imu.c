@@ -18,18 +18,18 @@ uint8_t IMU0 = 0;
 uint8_t IMU1 = 0;
 float align_gyro_0[9] = IMU_ALIGN_DEFAULT;
 float align_gyro_1[9] = IMU_ALIGN_DEFAULT;
-double offset_gyro_0_x;
-double offset_gyro_0_y;
-double offset_gyro_0_z;
-double offset_gyro_1_x;
-double offset_gyro_1_y;
-double offset_gyro_1_z;
-double offset_accel_0_x;
-double offset_accel_0_y;
-double offset_accel_0_z;
-double offset_accel_1_x;
-double offset_accel_1_y;
-double offset_accel_1_z;
+float offset_gyro_0_x;
+float offset_gyro_0_y;
+float offset_gyro_0_z;
+float offset_gyro_1_x;
+float offset_gyro_1_y;
+float offset_gyro_1_z;
+float offset_accel_0_x;
+float offset_accel_0_y;
+float offset_accel_0_z;
+float offset_accel_1_x;
+float offset_accel_1_y;
+float offset_accel_1_z;
 
 void imu_channel_select() {
     Config *config = config_read();
@@ -100,11 +100,11 @@ void imu_power_off() {
 
 // Map raw gyro chip axes to calibrated body axes: apply the per-chip
 // alignment matrix, then subtract the (body-space) bias offsets.
-Vector imu_gyro_vector(uint8_t cs, double x, double y, double z) {
+Vector imu_gyro_vector(uint8_t cs, float x, float y, float z) {
     const float *m = (cs==PIN_SPI_CS0) ? align_gyro_0 : align_gyro_1;
-    double offset_x = (cs==PIN_SPI_CS0) ? offset_gyro_0_x : offset_gyro_1_x;
-    double offset_y = (cs==PIN_SPI_CS0) ? offset_gyro_0_y : offset_gyro_1_y;
-    double offset_z = (cs==PIN_SPI_CS0) ? offset_gyro_0_z : offset_gyro_1_z;
+    float offset_x = (cs==PIN_SPI_CS0) ? offset_gyro_0_x : offset_gyro_1_x;
+    float offset_y = (cs==PIN_SPI_CS0) ? offset_gyro_0_y : offset_gyro_1_y;
+    float offset_z = (cs==PIN_SPI_CS0) ? offset_gyro_0_z : offset_gyro_1_z;
     return (Vector){
         (m[0]*x + m[1]*y + m[2]*z) - offset_x,
         (m[3]*x + m[4]*y + m[5]*z) - offset_y,
@@ -153,9 +153,9 @@ static Vector imu_accel_body(Vector raw) {
 
 Vector imu_read_accel_bits(uint8_t cs) {
     Vector body = imu_accel_body(imu_read_accel_raw(cs));
-    double offset_x = (cs==PIN_SPI_CS0) ? offset_accel_0_x : offset_accel_1_x;
-    double offset_y = (cs==PIN_SPI_CS0) ? offset_accel_0_y : offset_accel_1_y;
-    double offset_z = (cs==PIN_SPI_CS0) ? offset_accel_0_z : offset_accel_1_z;
+    float offset_x = (cs==PIN_SPI_CS0) ? offset_accel_0_x : offset_accel_1_x;
+    float offset_y = (cs==PIN_SPI_CS0) ? offset_accel_0_y : offset_accel_1_y;
+    float offset_z = (cs==PIN_SPI_CS0) ? offset_accel_0_z : offset_accel_1_z;
     return (Vector){
         body.x - offset_x,
         body.y - offset_y,
@@ -163,27 +163,38 @@ Vector imu_read_accel_bits(uint8_t cs) {
     };
 }
 
+uint32_t imu_debug_fifo_spi_us[2];
+uint16_t imu_debug_fifo_count[2];
+
 #ifdef DEVICE_HAS_LSM6DSV
 // Read and average every unread gyro sample batched in the FIFO since the
 // previous tick (~8 samples at 7.68 kHz ODR and 1 kHz tick).
 Vector imu_read_gyro_fifo(uint8_t cs) {
+    uint8_t slot = (cs == IMU0) ? 0 : 1;
+    uint32_t spi_t = time_us_32();
     // Unread record count (9 bits across both status registers).
     uint8_t status[2];
     bus_spi_read(cs, IMU_READ | IMU_FIFO_STATUS1, status, 2);
     uint16_t count = status[0] | ((status[1] & 0b1) << 8);
-    if (count == 0) return imu_read_gyro_bits(cs);
+    imu_debug_fifo_count[slot] = count;
+    if (count == 0) {
+        imu_debug_fifo_spi_us[slot] = time_us_32() - spi_t;
+        return imu_read_gyro_bits(cs);
+    }
     if (count > IMU_FIFO_MAX_RECORDS) {
         // Stale backlog (stalled tick): discard it and take a fresh sample.
         imu_fifo_flush(cs);
+        imu_debug_fifo_spi_us[slot] = time_us_32() - spi_t;
         return imu_read_gyro_bits(cs);
     }
     // Each record is a tag byte followed by 6 data bytes; the read address
     // rolls back to the tag register automatically during burst reads.
     uint8_t buf[IMU_FIFO_MAX_RECORDS * 7];
     bus_spi_read(cs, IMU_READ | IMU_FIFO_DATA_OUT_TAG, buf, count * 7);
-    double x = 0;
-    double y = 0;
-    double z = 0;
+    imu_debug_fifo_spi_us[slot] = time_us_32() - spi_t;
+    float x = 0;
+    float y = 0;
+    float z = 0;
     uint16_t valid = 0;
     for(uint16_t i=0; i<count; i++) {
         uint8_t *record = &buf[i * 7];
@@ -199,9 +210,9 @@ Vector imu_read_gyro_fifo(uint8_t cs) {
 #endif
 
 Vector imu_read_gyro_burst(uint8_t cs, uint8_t samples) {
-    double x = 0;
-    double y = 0;
-    double z = 0;
+    float x = 0;
+    float y = 0;
+    float z = 0;
     for(uint8_t i=0; i<samples; i++) {
         Vector sample = imu_read_gyro_bits(cs);
         x += sample.x;
@@ -222,16 +233,16 @@ Vector imu_read_gyro() {
         Vector gyro0 = imu_read_gyro_burst(IMU0, CFG_IMU_TICK_SAMPLES/8*1);
         Vector gyro1 = imu_read_gyro_burst(IMU1, CFG_IMU_TICK_SAMPLES/8*7);
     #endif
-    // fabs, not abs: these are doubles, and the integer abs() truncates them
+    // fabsf, not abs: these are floats, and the integer abs() truncates them
     // (and would discard everything below one raw unit).
-    double mag_x = fabs(gyro1.x);
-    double mag_y = fabs(gyro1.y);
-    double weight = max(mag_x, mag_y) / 32768.0;
-    double weight_0 = ramp_mid(weight, 0.2);
-    double weight_1 = 1 - weight_0;
-    double x = (gyro0.x * weight_0) + (gyro1.x * weight_1 / 4);
-    double y = (gyro0.y * weight_0) + (gyro1.y * weight_1 / 4);
-    double z = (gyro0.z * weight_0) + (gyro1.z * weight_1 / 4);
+    float mag_x = fabsf(gyro1.x);
+    float mag_y = fabsf(gyro1.y);
+    float weight = max(mag_x, mag_y) / 32768.0;
+    float weight_0 = ramp_mid(weight, 0.2);
+    float weight_1 = 1 - weight_0;
+    float x = (gyro0.x * weight_0) + (gyro1.x * weight_1 / 4);
+    float y = (gyro0.y * weight_0) + (gyro1.y * weight_1 / 4);
+    float z = (gyro0.z * weight_0) + (gyro1.z * weight_1 / 4);
     return (Vector){x, y, z};
 }
 
@@ -245,7 +256,7 @@ Vector imu_read_accel() {
     };
 }
 
-void imu_calibrate_single(uint8_t cs, bool mode, double* x, double* y, double* z) {
+void imu_calibrate_single(uint8_t cs, bool mode, float* x, float* y, float* z) {
     char *mode_str = mode ? "accel" : "gyro";
     info("IMU: cs=%i calibrating %s...\n", cs, mode_str);
     double sum_x = 0;

@@ -6,8 +6,8 @@
 
 Vector vector_normalize(Vector v) {
     float mag = (v.x*v.x) + (v.y*v.y) + (v.z*v.z);
-    if (fabs(mag - 1.0) > 0.0001) {  // Tolerance.
-        mag = sqrt(mag);
+    if (fabsf(mag - 1.0f) > 0.0001f) {  // Tolerance.
+        mag = sqrtf(mag);
         return (Vector){v.x/mag, v.y/mag, v.z/mag};
     }
     return v;
@@ -45,10 +45,10 @@ Vector vector_smooth(Vector a, Vector b, float weight) {
 }
 
 float vector_lenght(Vector v) {
-    return sqrt(
-        powf(fabs(v.x), 2) +
-        powf(fabs(v.y), 2) +
-        powf(fabs(v.z), 2)
+    return sqrtf(
+        powf(fabsf(v.x), 2) +
+        powf(fabsf(v.y), 2) +
+        powf(fabsf(v.z), 2)
     );
 }
 
@@ -57,10 +57,10 @@ Vector4 quaternion(Vector vector, float rotation /*radians*/) {
     vector = vector_normalize(vector);
     float theta = rotation / 2;
     return (Vector4){
-        vector.x * sin(theta),
-        vector.y * sin(theta),
-        vector.z * sin(theta),
-        cos(theta)
+        vector.x * sinf(theta),
+        vector.y * sinf(theta),
+        vector.z * sinf(theta),
+        cosf(theta)
     };
 }
 

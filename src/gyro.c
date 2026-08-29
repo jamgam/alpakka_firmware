@@ -15,7 +15,7 @@
 #include "vector.h"
 #include "webusb.h"
 
-double sensitivity_multiplier;
+float sensitivity_multiplier;
 
 // Runtime X (yaw) inversion, active while a PROC_GYRO_INVERT_X bind is held.
 // Lets the user keep tracking in the same direction by reversing the
@@ -29,10 +29,10 @@ void gyro_invert_x_set(bool inverted) {
 
 // Gyro acceleration curve (speed-dependent sensitivity).
 static bool accel_curve_enabled = false;
-static double accel_curve_slow = 1;  // Multiplier at/below the slow threshold.
-static double accel_curve_fast = 1;  // Multiplier at/above the fast threshold.
-static double accel_curve_threshold_slow = 0;  // Raw gyro units.
-static double accel_curve_threshold_fast = 0;  // Raw gyro units.
+static float accel_curve_slow = 1;  // Multiplier at/below the slow threshold.
+static float accel_curve_fast = 1;  // Multiplier at/above the fast threshold.
+static float accel_curve_threshold_slow = 0;  // Raw gyro units.
+static float accel_curve_threshold_fast = 0;  // Raw gyro units.
 
 uint8_t world_init = 0;
 Vector world_top;
@@ -40,7 +40,7 @@ Vector world_fw;
 Vector world_right;
 Vector accel_smooth;
 
-static double vector_dot_product(Vector a, Vector b) {
+static float vector_dot_product(Vector a, Vector b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
@@ -76,9 +76,9 @@ void gyro_update_sensitivity() {
 // Sensitivity multiplier interpolated from the current angular speed (in raw
 // gyro units): accel_curve_slow at/below the slow threshold, accel_curve_fast
 // at/above the fast threshold, linear in-between.
-double gyro_accel_curve(double speed) {
+float gyro_accel_curve(float speed) {
     if (!accel_curve_enabled) return 1;
-    double t;
+    float t;
     if (accel_curve_threshold_fast <= accel_curve_threshold_slow) {
         // Degenerate thresholds: step function at the slow threshold.
         t = speed >= accel_curve_threshold_slow ? 1 : 0;
@@ -155,7 +155,7 @@ void gyro_absolute_output(float value, uint8_t *actions, bool *pressed) {
 // in [0,1] derived from the angular speed (see gyro_stick_deflection). Both
 // magnitudes are positive; the caller picks the positive or negative action
 // set, and _NEG actions flip the sign.
-void gyro_incremental_output(double value, double deflection, uint8_t *actions) {
+void gyro_incremental_output(float value, float deflection, uint8_t *actions) {
     for(uint8_t i=0; i<4; i++) {
         uint8_t action = actions[i];
         if      (action == MOUSE_X)     hid_mouse_move(value, 0);
@@ -163,7 +163,7 @@ void gyro_incremental_output(double value, double deflection, uint8_t *actions) 
         else if (action == MOUSE_X_NEG) hid_mouse_move(-value, 0);
         else if (action == MOUSE_Y_NEG) hid_mouse_move(0, -value);
         else if (hid_is_gamepad_axis(action)) {
-            double d = constrain(deflection, 0, 1);
+            float d = constrain(deflection, 0, 1);
             if      (action == GAMEPAD_AXIS_LX)     hid_gamepad_axis(LX,  d);
             else if (action == GAMEPAD_AXIS_LY)     hid_gamepad_axis(LY,  d);
             else if (action == GAMEPAD_AXIS_LZ)     hid_gamepad_axis(LZ,  d);
@@ -182,15 +182,15 @@ void gyro_incremental_output(double value, double deflection, uint8_t *actions) 
 
 // Low-speed smoothing knee: below the threshold t, scales the output down so
 // slow rotations (and gyro noise) translate into less mouse movement.
-double hssnf(double t, double k, double x) {
-    double a = x - (x * k);
-    double b = 1 - (x * k * (1/t));
+float hssnf(float t, float k, float x) {
+    float a = x - (x * k);
+    float b = 1 - (x * k * (1/t));
     return a / b;
 }
 
 // Apply the smoothing knee to a signed mouse delta, with the knee at t.
-static double gyro_smoothing(double x, double t) {
-    double k = 0.5;
+static float gyro_smoothing(float x, float t) {
+    float k = 0.5;
     if      (x > 0 && x <  t) return  hssnf(t, k,  x);
     else if (x < 0 && x > -t) return -hssnf(t, k, -x);
     return x;
@@ -200,8 +200,8 @@ static double gyro_smoothing(double x, double t) {
 // as a fraction of the full-scale speed, scaled by the axis sens percent. This
 // deliberately starts from the angular speed instead of the mouse delta, so
 // the deflection does not depend on the mouse DPI preset or the tick rate.
-static double gyro_stick_deflection(double gyro_raw, float stick_sens) {
-    double dps = gyro_raw / GYRO_RAW_PER_DPS;
+static float gyro_stick_deflection(float gyro_raw, float stick_sens) {
+    float dps = gyro_raw / GYRO_RAW_PER_DPS;
     return (dps / CFG_GYRO_STICK_FULL_SCALE_DPS) * stick_sens;
 }
 
@@ -238,10 +238,10 @@ void Gyro__report_absolute(Gyro *self) {
         return;
     }
     // Output calculation.
-    float x = degrees(asin(-world_right.z)) / 90;
-    float y = degrees(asin(-world_top.z)) / 90;
-    float z = degrees(asin(world_fw.z)) / 90;
-    if (fabs(x) > 0.5 && z < 0) x += -z * 2 * sign(x); // Steering lock.
+    float x = degrees(asinf(-world_right.z)) / 90;
+    float y = degrees(asinf(-world_top.z)) / 90;
+    float z = degrees(asinf(world_fw.z)) / 90;
+    if (fabsf(x) > 0.5 && z < 0) x += -z * 2 * sign(x); // Steering lock.
     x = constrain(x * 1.1, -1, 1); // Additional saturation.
     x = ramp(x, self->absolute_x_min/90, self->absolute_x_max/90); // Adjust range.
     y = ramp(y, self->absolute_y_min/90, self->absolute_y_max/90); // Adjust range.
@@ -258,7 +258,7 @@ void Gyro__report_incremental(Gyro *self) {
     Vector imu_gyro = imu_read_gyro();
     // Acceleration is based on the physical angular-speed magnitude, before
     // a coordinate-space transform intentionally discards or combines axes.
-    double speed = sqrt(
+    float speed = sqrtf(
         (imu_gyro.x * imu_gyro.x) +
         (imu_gyro.y * imu_gyro.y) +
         (imu_gyro.z * imu_gyro.z)
@@ -266,16 +266,16 @@ void Gyro__report_incremental(Gyro *self) {
     if (self->space == GYRO_SPACE_WORLD_TURN || self->space == GYRO_SPACE_PLAYER_TURN) {
         Vector up = gyro_read_up();
         // The calibrated body axes are X=yaw, Y=pitch, Z=roll.
-        double world_yaw =
+        float world_yaw =
             -((imu_gyro.x * up.x) +
             (imu_gyro.z * up.z));
         if (self->space == GYRO_SPACE_WORLD_TURN) {
             // Project the local pitch axis onto the gravity-horizontal plane.
             // Fade it out near the singularity where the controller is on its
             // side, as recommended by GyroWiki's world-space implementation.
-            double side_reduction = constrain((max(fabs(up.x), fabs(up.z)) - 0.125) / 0.125, 0, 1);
+            float side_reduction = constrain((max(fabsf(up.x), fabsf(up.z)) - 0.125) / 0.125, 0, 1);
             Vector pitch = (Vector){-up.x * up.y, 1 - (up.y * up.y), -up.z * up.y};
-            double pitch_length = sqrt(vector_dot_product(pitch, pitch));
+            float pitch_length = sqrtf(vector_dot_product(pitch, pitch));
             imu_gyro.x = -vector_dot_product(imu_gyro, up);
             imu_gyro.y = pitch_length > 0 ?
                 side_reduction * vector_dot_product(imu_gyro, pitch) / pitch_length : 0;
@@ -283,22 +283,22 @@ void Gyro__report_incremental(Gyro *self) {
             // Player space keeps local pitch, while combining local yaw and
             // roll. Gravity chooses the turn direction and smoothly limits
             // it near the inversion boundary.
-            double yaw_roll_length = sqrt(
+            float yaw_roll_length = sqrtf(
                 (imu_gyro.x * imu_gyro.x) + (imu_gyro.z * imu_gyro.z)
             );
-            imu_gyro.x = sign(world_yaw) * min(fabs(world_yaw) * 1.41, yaw_roll_length);
+            imu_gyro.x = sign(world_yaw) * min(fabsf(world_yaw) * 1.41, yaw_roll_length);
         }
     }
     if (invert_x) imu_gyro.x = -imu_gyro.x;
-    double accel_mult = gyro_accel_curve(speed);
-    double x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier * accel_mult;
-    double y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier * accel_mult;
-    double z = imu_gyro.z * CFG_GYRO_SENSITIVITY_Z * sensitivity_multiplier * accel_mult;
+    float accel_mult = gyro_accel_curve(speed);
+    float x = imu_gyro.x * CFG_GYRO_SENSITIVITY_X * sensitivity_multiplier * accel_mult;
+    float y = imu_gyro.y * CFG_GYRO_SENSITIVITY_Y * sensitivity_multiplier * accel_mult;
+    float z = imu_gyro.z * CFG_GYRO_SENSITIVITY_Z * sensitivity_multiplier * accel_mult;
     // Optional low-speed smoothing knee (mouse output only). The configured
     // threshold is an angular speed, so it is scaled through the same factors
     // that produced x/y/z: the knee then sits at the same physical rotation
     // speed no matter the mouse sens preset or the acceleration curve.
-    double knee = self->smoothing_dps * GYRO_RAW_PER_DPS
+    float knee = self->smoothing_dps * GYRO_RAW_PER_DPS
         * CFG_GYRO_SENSITIVITY * sensitivity_multiplier * accel_mult;
     if (knee > 0) {
         x = gyro_smoothing(x, knee);
@@ -307,9 +307,9 @@ void Gyro__report_incremental(Gyro *self) {
     }
     // Stick deflections, for axes mapped to a gamepad axis instead of a mouse
     // axis. Not affected by the acceleration curve, which shapes mouse speed.
-    double dx = gyro_stick_deflection(imu_gyro.x, self->stick_sens_x);
-    double dy = gyro_stick_deflection(imu_gyro.y, self->stick_sens_y);
-    double dz = gyro_stick_deflection(imu_gyro.z, self->stick_sens_z);
+    float dx = gyro_stick_deflection(imu_gyro.x, self->stick_sens_x);
+    float dy = gyro_stick_deflection(imu_gyro.y, self->stick_sens_y);
+    float dz = gyro_stick_deflection(imu_gyro.z, self->stick_sens_z);
     // Stream to the local web tool (no-op unless recording is active).
     webusb_stream_gyro(
         speed / GYRO_RAW_PER_DPS,
@@ -366,7 +366,7 @@ void Gyro__reset(Gyro *self) {
     self->pressed_z_neg = false;
 }
 
-void Gyro__config_x(Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens) {
+void Gyro__config_x(Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens) {
     self->absolute_x_min = min;
     self->absolute_x_max = max;
     memcpy(self->actions_x_neg, neg, ACTIONS_LEN);
@@ -375,7 +375,7 @@ void Gyro__config_x(Gyro *self, double min, double max, Actions neg, Actions pos
     self->stick_sens_x = stick_sens;
 }
 
-void Gyro__config_y(Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens) {
+void Gyro__config_y(Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens) {
     self->absolute_y_min = min;
     self->absolute_y_max = max;
     memcpy(self->actions_y_neg, neg, ACTIONS_LEN);
@@ -384,7 +384,7 @@ void Gyro__config_y(Gyro *self, double min, double max, Actions neg, Actions pos
     self->stick_sens_y = stick_sens;
 }
 
-void Gyro__config_z(Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens) {
+void Gyro__config_z(Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens) {
     self->absolute_z_min = min;
     self->absolute_z_max = max;
     memcpy(self->actions_z_neg, neg, ACTIONS_LEN);
@@ -400,7 +400,7 @@ void Gyro__config_z(Gyro *self, double min, double max, Actions neg, Actions pos
 Gyro Gyro_ (
     GyroMode mode,
     GyroSpace space,
-    double smoothing_dps,
+    float smoothing_dps,
     uint8_t engage
 ) {
     Gyro gyro;

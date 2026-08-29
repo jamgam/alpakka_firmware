@@ -68,6 +68,11 @@
     #define IMU_ALIGN_DEFAULT {0,0,-1,  -1,0,0,  0,-1,0}
 #endif
 
+// Per-tick FIFO SPI-read timing and record backlog, per chip (index 0/1),
+// used to tell apart SPI-bound reads from math cost when a tick overruns.
+extern uint32_t imu_debug_fifo_spi_us[2];
+extern uint16_t imu_debug_fifo_count[2];
+
 void imu_init();
 void imu_power_off();
 Vector imu_read_gyro();

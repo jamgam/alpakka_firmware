@@ -31,22 +31,22 @@ struct Gyro_struct {
     void (*report_incremental) (Gyro *self);
     void (*report_absolute) (Gyro *self);
     void (*reset) (Gyro *self);
-    void (*config_x) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens);
-    void (*config_y) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens);
-    void (*config_z) (Gyro *self, double min, double max, Actions neg, Actions pos, float sens, float stick_sens);
+    void (*config_x) (Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens);
+    void (*config_y) (Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens);
+    void (*config_z) (Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens);
     GyroMode mode;
     GyroSpace space;
     // Low-speed smoothing knee (hssnf) on the incremental mouse output: the
     // angular speed (dps) below which the output is scaled down. Zero is off.
-    double smoothing_dps;
+    float smoothing_dps;
     uint8_t engage;
     Button engage_button;
-    double absolute_x_min;
-    double absolute_y_min;
-    double absolute_z_min;
-    double absolute_x_max;
-    double absolute_y_max;
-    double absolute_z_max;
+    float absolute_x_min;
+    float absolute_y_min;
+    float absolute_z_min;
+    float absolute_x_max;
+    float absolute_y_max;
+    float absolute_z_max;
     bool pressed_x_pos;
     bool pressed_y_pos;
     bool pressed_z_pos;
@@ -72,7 +72,7 @@ struct Gyro_struct {
 Gyro Gyro_ (
     GyroMode mode,
     GyroSpace space,
-    double smoothing_dps,
+    float smoothing_dps,
     uint8_t engage
 );
 
