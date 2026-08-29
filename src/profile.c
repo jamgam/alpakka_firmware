@@ -550,6 +550,10 @@ void profile_reset_home_sleep(bool now) {
     else hold_home_to_sleep_ts = 0;
 }
 
+bool profile_get_home_active() {
+    return home_is_active;
+}
+
 void profile_set_home(bool state) {
     info("Profile: Home %s\n", state ? "on" : "off");
     // The home button is not part of any profile runtime, so it keeps working

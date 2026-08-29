@@ -262,6 +262,9 @@ void webusb_handle(Ctrl ctrl) {
             &ctrl.payload[2]
         );
     }
+    if (ctrl.message_type == PASSTHROUGH_SET) {
+        webusb_set_passthrough_stream(ctrl.payload[0]);
+    }
     if (ctrl.message_type == PROFILE_OVERWRITE) {
         int8_t indexFrom = (int8_t)ctrl.payload[1];
         bool valid = config_profile_index_valid(ctrl.payload[0]) && (
@@ -369,4 +372,97 @@ void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double 
         webusb_transfer(gyro_stream_ctrl);
         gyro_stream_samples = 0;
     }
+}
+
+// Live snapshot of an external passthrough gamepad (e.g. Tegenaria) and how
+// it currently resolves onto the active profile's virtual button/stick
+// state, for the app's passthrough tester page. Enabled/disabled with
+// PASSTHROUGH_SET -- unlike the gyro stream this has no on-controller use,
+// so it is not bindable to a physical button. Sent directly (best effort,
+// dropped if the endpoint is busy); no batching, since only the latest live
+// state matters here. Throttled to PASSTHROUGH_STREAM_INTERVAL_US instead of
+// firing every report tick (up to 1000Hz): a browser's WebUSB stack and JS
+// event loop can't sustain that, and pushing it anyway saturated the link
+// badly enough to disrupt the rest of the WebUSB session (observed on
+// hardware: repeated reconnects and unrelated config traffic replaying).
+// 60Hz is still smooth for a live UI and cuts the packet rate ~16x.
+#define PASSTHROUGH_STREAM_INTERVAL_US 16667
+// Packet payload: 12 bytes, the raw passthrough_input_t verbatim (see
+// passthrough.h) -- the "input" half -- followed by the "output" half, 11
+// bytes: uint16 output buttons 1, uint8 output buttons 2, then int16 output
+// thumbstick lx/ly/rx/ry (same +-32767 scale as the input axes). All
+// little-endian.
+//
+// Output buttons 1 mirrors passthrough_input_t.bits' first 16 bits
+// bit-for-bit (dpad_up/down/left/right, start, back, l3, r3, l1, r1, guide,
+// share, a, b, x, y), except bit 10 (guide) is always 0: the passthrough
+// guide press does not set a per-profile virtual_press field, it calls
+// profile_set_home_virtual_press() directly (see passthrough_report()).
+// Output buttons 2 mirrors the vendor byte's first 4 bits (mode, capture,
+// paddle_l, paddle_r), with bits 4-6 repurposed: bits 4-5 are l2/r2 (unused
+// in the input byte), bit 6 is Home -- not a per-profile virtual_press field
+// like the rest (see profile_set_home_virtual_press(), above), read
+// separately via profile_get_home_active() instead of off `profile`. Bit 1
+// (capture) duplicates output buttons 1's bit 11 (share): passthrough_report()
+// ORs capture and share into the same select_2 field before it reaches the
+// profile, so they cannot be told apart downstream of that point.
+static bool passthrough_stream_enabled = false;
+
+void webusb_set_passthrough_stream(bool enabled) {
+    passthrough_stream_enabled = enabled;
+    info("WebUSB: Passthrough stream %s\n", enabled ? "started" : "stopped");
+}
+
+void webusb_stream_passthrough(passthrough_input_t input, Profile *profile) {
+    if (!passthrough_stream_enabled) return;
+    static uint32_t last_send = 0;
+    uint32_t now = time_us_32();
+    if ((int32_t)(now - last_send) < PASSTHROUGH_STREAM_INTERVAL_US) return;
+    last_send = now;
+    Ctrl ctrl = {
+        .protocol_flags = CTRL_FLAG_NONE,
+        .device_id = ALPAKKA,
+        .message_type = PASSTHROUGH_STREAM,
+        .len = 23,
+    };
+    memcpy(ctrl.payload, &input, sizeof(passthrough_input_t));
+    uint16_t out_btns_1 =
+        ((uint16_t)profile->dpad_up.virtual_press    << 0)  |
+        ((uint16_t)profile->dpad_down.virtual_press  << 1)  |
+        ((uint16_t)profile->dpad_left.virtual_press  << 2)  |
+        ((uint16_t)profile->dpad_right.virtual_press << 3)  |
+        ((uint16_t)profile->start_1.virtual_press    << 4)  |
+        ((uint16_t)profile->select_1.virtual_press   << 5)  |
+        ((uint16_t)profile->left_thumbstick.push.virtual_press  << 6) |
+        ((uint16_t)profile->right_thumbstick.push.virtual_press << 7) |
+        ((uint16_t)profile->l1.virtual_press         << 8)  |
+        ((uint16_t)profile->r1.virtual_press         << 9)  |
+        // Bit 10 (guide): see comment above -- left 0.
+        ((uint16_t)profile->select_2.virtual_press   << 11) |
+        ((uint16_t)profile->a.virtual_press          << 12) |
+        ((uint16_t)profile->b.virtual_press          << 13) |
+        ((uint16_t)profile->x.virtual_press           << 14) |
+        ((uint16_t)profile->y.virtual_press           << 15);
+    uint8_t out_btns_2 =
+        (profile->start_2.virtual_press  << 0) |
+        (profile->select_2.virtual_press << 1) |  // Duplicate, see comment above.
+        (profile->l4.virtual_press       << 2) |
+        (profile->r4.virtual_press       << 3) |
+        (profile->l2.virtual_press       << 4) |
+        (profile->r2.virtual_press       << 5) |
+        // Home isn't a per-profile virtual_press field (see the guide
+        // comment above), so it's read separately here instead of off
+        // `profile`.
+        (profile_get_home_active()       << 6);
+    memcpy(ctrl.payload + 12, &out_btns_1, 2);
+    ctrl.payload[14] = out_btns_2;
+    int16_t lx = constrain(profile->left_thumbstick.virtual_x  * 32767, -32767, 32767);
+    int16_t ly = constrain(profile->left_thumbstick.virtual_y  * 32767, -32767, 32767);
+    int16_t rx = constrain(profile->right_thumbstick.virtual_x * 32767, -32767, 32767);
+    int16_t ry = constrain(profile->right_thumbstick.virtual_y * 32767, -32767, 32767);
+    memcpy(ctrl.payload + 15, &lx, 2);
+    memcpy(ctrl.payload + 17, &ly, 2);
+    memcpy(ctrl.payload + 19, &rx, 2);
+    memcpy(ctrl.payload + 21, &ry, 2);
+    webusb_transfer(ctrl);
 }

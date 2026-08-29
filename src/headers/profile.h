@@ -86,6 +86,7 @@ void profile_report_active();
 // bindable MOUSE_SCROLL_FLICK_UP/DOWN actions (see hid.c).
 void profile_scroll_flick(uint8_t *actions);
 void profile_reset_home_sleep(bool now);
+bool profile_get_home_active();
 void profile_set_home(bool state);
 void profile_set_home_gamepad(bool state);
 void profile_set_home_virtual_press();

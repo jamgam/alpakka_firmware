@@ -51,6 +51,8 @@ STATUS_SET | 10
 STATUS_SHARE | 11
 PROFILE_OVERWRITE | 12
 GYRO_STREAM | 13
+PASSTHROUGH_SET | 14
+PASSTHROUGH_STREAM | 15
 
 ### Procedure index
 Procedure index as defined in [hid.h](/src/headers/hid.h).
@@ -507,6 +509,60 @@ ignore packets with a sample count above 7.
 Recordings exported from `tools/ctrl-local` (Export CSV) can be analyzed
 offline with `tools/gyro_flick_analysis.py`, which characterizes post-flick
 jitter and suggests dampening parameters (stdlib-only, see its docstring).
+
+## Passthrough SET message
+Start or stop the passthrough stream (see Passthrough STREAM message below).
+
+Direction: `Controller` <- `App`
+
+| Byte 0 | 1 | 2 | 3 | 4 |
+| - | - | - | - | - |
+| Version | Device Id | Message type | Payload size | Payload
+|         |           | PASSTHROUGH_SET | 1        | ENABLE (0 or 1)
+
+## Passthrough STREAM message
+Live snapshot of an external passthrough gamepad (e.g. a Tegenaria Lite in
+DS4 mode) and how it currently resolves onto the active profile's virtual
+button/stick state. For the app's passthrough tester page. Unlike the gyro
+stream this has no on-controller use, so there is no bindable procedure for
+it — only `PASSTHROUGH_SET` starts/stops it. Sent once per report tick while
+enabled, best-effort (dropped if the endpoint is busy); no batching, since
+only the latest live state matters here.
+
+Direction: `Controller` -> `App`
+
+| Byte 0  | 1         | 2                | 3            | 4~15  | 16~17         | 18   | 19~26 |
+| -       | -         | -                | -            | -     | -             | -    | -     |
+| Version | Device Id | Message type     | Payload size | Payload | Payload     | Payload | Payload
+|         |           | PASSTHROUGH_STREAM | 23         | INPUT | OUTPUT BUTTONS 1 | OUTPUT BUTTONS 2 | OUTPUT STICKS
+
+- **INPUT** (12 bytes): `passthrough_input_t` (`src/headers/passthrough.h`)
+  verbatim — the raw parsed state of the passthrough gamepad, before any
+  profile binding is applied.
+- **OUTPUT BUTTONS 1** (uint16): mirrors INPUT's first 16 bits bit-for-bit
+  (dpad_up, dpad_down, dpad_left, dpad_right, start, back, l3, r3, l1, r1,
+  guide, share, a, b, x, y), each replaced with the corresponding profile
+  field's `virtual_press` (start->start_1, back->select_1, l3/r3->the
+  thumbsticks' push, share->select_2), **except bit 10 (guide), always 0**:
+  a passthrough guide press calls `profile_set_home_virtual_press()`
+  directly rather than setting a per-profile field, so there is nothing to
+  mirror there.
+- **OUTPUT BUTTONS 2** (uint8): bit 0 = start_2 (mirrors INPUT's vendor byte
+  bit 0, "mode"), bit 1 = select_2 (mirrors vendor bit 1, "capture" — **this
+  duplicates OUTPUT BUTTONS 1 bit 11**, since `passthrough_report()` ORs
+  capture and share into the same `select_2` field before either reaches the
+  profile, so they cannot be told apart downstream of that point), bit 2 =
+  l4 (paddle_l), bit 3 = r4 (paddle_r), bit 4 = l2, bit 5 = r2 (l2/r2 reuse
+  the vendor byte's unused bits 4-5; INPUT has no vendor bits for them since
+  they are threshold-calculated from the analog triggers, not raw bits), bit
+  6 = Home (`profile_get_home_active()` — not a per-profile `virtual_press`
+  field like the rest, since a passthrough guide press calls
+  `profile_set_home_virtual_press()` directly instead of setting one; read
+  separately rather than off the profile pointer).
+- **OUTPUT STICKS** (4x int16): left_thumbstick and right_thumbstick's
+  `virtual_x`/`virtual_y`, scaled by 32767 — the same ±32767 scale as
+  INPUT's raw thumbstick axes, so the two halves plot directly against each
+  other.
 
 ## Quick calibration (`PROC_CALIBRATE_QUICK`)
 

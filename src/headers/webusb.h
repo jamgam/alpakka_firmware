@@ -4,6 +4,11 @@
 #pragma once
 #include <stdbool.h>
 #include "ctrl.h"
+#include "passthrough.h"
+
+// Forward-declared instead of #include "profile.h": profile.h already
+// includes this header, and Profile is only used here as a pointer type.
+typedef struct Profile_struct Profile;
 
 #define WEBUSB_BUFFER_SIZE 2048
 #define WEBUSB_LOG_INTERVAL_US 4000  // Min time between log packets (see webusb_flush).
@@ -24,3 +29,5 @@ void webusb_handle(Ctrl ctrl);
 void webusb_set_gyro_stream(bool enabled);
 void webusb_gyro_record_toggle();
 void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double out_y);
+void webusb_set_passthrough_stream(bool enabled);
+void webusb_stream_passthrough(passthrough_input_t input, Profile *profile);
