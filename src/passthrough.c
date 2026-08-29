@@ -12,6 +12,7 @@
 #include "xinput_host.h"
 #include "profile.h"
 #include "logging.h"
+#include "webusb.h"
 
 auto_init_mutex(passthrough_mutex);
 static passthrough_input_t gamepad;
@@ -186,6 +187,8 @@ void passthrough_report() {
             profile->gyro.engage_button.virtual_press =
                 passthrough_gyro_engage_pressed(profile->gyro.engage, &input);
         }
+
+        webusb_stream_passthrough(input, profile);
         /*
         if (input.thumbstick_lx) info("Thumbstick LX: %d\n", input.thumbstick_lx);
         if (input.thumbstick_ly) info("Thumbstick LY: %d\n", input.thumbstick_ly);
@@ -220,6 +223,110 @@ void passthrough_report() {
 usbh_class_driver_t const* usbh_app_driver_get_cb(uint8_t* driver_count){
     *driver_count = 1;
     return &usbh_xinput_driver;
+}
+
+// Tegenaria in "DS4" mode enumerates as a Sony DualShock 4 (CUH-ZCT2) clone:
+// one HID interface, one 64-byte report (id 0x01) carrying sticks, buttons,
+// and touchpad together, refreshed at a genuine 1000Hz -- unlike xinput mode,
+// where the vendor interface carrying mode/capture/paddles only refreshes
+// internally around 100Hz despite its endpoint also polling at 1ms. Layout
+// from the upstream Linux hid-playstation.c DS4 report structs. Several
+// buttons have no standard DS4 report bits of their own and are faked
+// through other fields, confirmed against hardware capture and the
+// controller's own button labels: the paddles fake a touchpad touch with
+// no click (X either side of center distinguishes left/right); Back/Select
+// fakes a touchpad touch *with* the click bit set (which is also how it's
+// told apart from a paddle touch -- see touchpad_click below); Capture
+// fakes DS4's Share bit, unrelated to the touchpad; "M" reuses the
+// otherwise-unused L2-digital bit, inverted.
+#define DS4_VID 0x054C
+#define DS4_PID 0x09CC
+#define DS4_TOUCHPAD_MID_X 960
+
+static void ds4_apply_dpad(uint8_t hat) {
+    gamepad.bits.dpad_up    = (hat == 0 || hat == 1 || hat == 7);
+    gamepad.bits.dpad_right = (hat == 1 || hat == 2 || hat == 3);
+    gamepad.bits.dpad_down  = (hat == 3 || hat == 4 || hat == 5);
+    gamepad.bits.dpad_left  = (hat == 5 || hat == 6 || hat == 7);
+}
+
+static void ds4_report_parse(uint8_t const *r, uint16_t len) {
+    // Report id (1) + common (32) + touch reports; we only read the first
+    // touch point of the first touch report, offset 34-38.
+    if (len < 39 || r[0] != 0x01) return;
+
+    mutex_enter_blocking(&passthrough_mutex);
+
+    // DS4's raw Y axis increases downward; XInput's sThumbLY/RY (what the
+    // shared invert_y=true in passthrough_report() was calibrated against)
+    // increases upward. Flip the sign here, at the source, instead of
+    // touching the shared downstream code the xinput path also relies on.
+    // Inverted axes (ly, ry): unlike (r-128)*256, (128-r)*256 overflows
+    // int16_t at the extreme (r=0 -> 128*256=32768), wrapping to -32768 and
+    // flipping the sign right at the top of the stick's travel. Clamp before
+    // the narrowing cast.
+    gamepad.thumbstick_lx = (int16_t)((r[1] - 128) * 256);
+    gamepad.thumbstick_ly = (int16_t)constrain((128 - r[2]) * 256, -32768, 32767);
+    gamepad.thumbstick_rx = (int16_t)((r[3] - 128) * 256);
+    gamepad.thumbstick_ry = (int16_t)constrain((128 - r[4]) * 256, -32768, 32767);
+
+    ds4_apply_dpad(r[5] & 0x0F);
+    gamepad.bits.x = (r[5] >> 4) & 1;  // Square
+    gamepad.bits.a = (r[5] >> 5) & 1;  // Cross
+    gamepad.bits.b = (r[5] >> 6) & 1;  // Circle
+    gamepad.bits.y = (r[5] >> 7) & 1;  // Triangle
+
+    gamepad.bits.l1    = (r[6] >> 0) & 1;
+    gamepad.bits.r1    = (r[6] >> 1) & 1;
+    gamepad.bits.start = (r[6] >> 5) & 1;  // Options
+    gamepad.bits.l3    = (r[6] >> 6) & 1;
+    gamepad.bits.r3    = (r[6] >> 7) & 1;
+    bool ds4_share = (r[6] >> 4) & 1;  // Capture, see comment above.
+    // "M" has no standard DS4 bit; reuses the otherwise-unused L2-digital
+    // bit (L2 itself comes from the analog trigger, below), inverted:
+    // idle=1, M held=0.
+    bool m_pressed = !((r[6] >> 2) & 1);
+
+    gamepad.bits.guide = r[7] & 1;  // PS button
+    bool touchpad_click = (r[7] >> 1) & 1;
+
+    gamepad.bits.l2 = r[8] > TRIGGER_THRESHOLD;
+    gamepad.bits.r2 = r[9] > TRIGGER_THRESHOLD;
+
+    bool touch_active = !(r[35] & 0x80);
+    uint16_t touch_x = ((r[37] & 0x0F) << 8) | r[36];
+
+    gamepad.bits.share = false;  // No distinct output bit; folded into "capture" below.
+    gamepad.bits.mode = m_pressed;  // "M" -> start_2.
+    gamepad.bits.back = touchpad_click;
+    gamepad.bits.capture = ds4_share;
+    gamepad.bits.paddle_l = touch_active && !touchpad_click && touch_x < DS4_TOUCHPAD_MID_X;
+    gamepad.bits.paddle_r = touch_active && !touchpad_click && touch_x >= DS4_TOUCHPAD_MID_X;
+
+    mutex_exit(&passthrough_mutex);
+}
+
+void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_report, uint16_t desc_len) {
+    uint16_t vid, pid;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    if (vid != DS4_VID || pid != DS4_PID) return;
+    info("PASSTHROUGH: DS4 (Tegenaria) mounted addr=%02x instance=%d\n", dev_addr, instance);
+    if (!tuh_hid_receive_report(dev_addr, instance)) {
+        error("  DS4 receive report request failed\n");
+    }
+}
+
+void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance) {
+    info("PASSTHROUGH: HID device unmounted addr=%02x instance=%d\n", dev_addr, instance);
+}
+
+void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len) {
+    uint16_t vid, pid;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    if (vid == DS4_VID && pid == DS4_PID) {
+        ds4_report_parse(report, len);
+    }
+    tuh_hid_receive_report(dev_addr, instance);
 }
 
 void tuh_xinput_report_received_cb(uint8_t dev_addr, uint8_t instance, xinputh_interface_t const* xid_itf, uint16_t len)
