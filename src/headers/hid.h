@@ -184,6 +184,12 @@
 #define MOUSE_X_NEG        MOUSE_INDEX + 9
 #define MOUSE_Y_NEG        MOUSE_INDEX + 10
 
+// Bindable: scroll wheel "flick" up, a decelerating burst of notches (see
+// profile_scroll_flick) instead of a single tick per press. Shares timing
+// config (SCROLL_BUTTONS) with the dedicated Alpakka Lite scroll switches.
+// This is the last unused index in the mouse range.
+#define MOUSE_SCROLL_FLICK_UP  MOUSE_INDEX + 11
+
 // Gamepad buttons sorted as in XInput.
 #define GAMEPAD_UP       GAMEPAD_INDEX + 0
 #define GAMEPAD_DOWN     GAMEPAD_INDEX + 1
@@ -276,7 +282,6 @@
 // and drops back to the base layer on release; TOGGLE latches instead, and
 // triggering the same layer again returns to the base layer. Only layers below
 // CFG_PROFILE_LAYERS do anything; the rest are ignored.
-// PROC_INDEX + 53 (255) is the last usable procedure index, and is left free.
 #define PROC_LAYER_HOLD_1     PROC_INDEX + 46
 #define PROC_LAYER_HOLD_2     PROC_INDEX + 47
 #define PROC_LAYER_TOGGLE_1   PROC_INDEX + 48
@@ -287,6 +292,13 @@
 #define PROC_GYRO_STREAM_STOP   PROC_INDEX + 51
 // Bindable: toggle a timed gyro recording streamed to the app (webusb.c).
 #define PROC_GYRO_RECORD        PROC_INDEX + 52
+
+// Bindable: scroll wheel "flick" down, the counterpart of
+// MOUSE_SCROLL_FLICK_UP. PROC_INDEX + 53 (255) was the last unused index in
+// the whole action space (mouse range was already full), which is why this
+// scroll action is a procedure rather than living next to its sibling.
+// No unused action index remains anywhere in this enum after this one.
+#define MOUSE_SCROLL_FLICK_DOWN  PROC_INDEX + 53
 
 typedef enum _ReportType {
     REPORT_KEYBOARD = 1,

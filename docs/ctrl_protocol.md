@@ -68,6 +68,21 @@ Custom procedures added by this firmware (mirrored in the app's `hid.ts`):
 | PROC_LAYER_HOLD_2      | PROC_INDEX + 47 | Bindable: engage profile layer 2 while held. |
 | PROC_LAYER_TOGGLE_1    | PROC_INDEX + 48 | Bindable: latch profile layer 1 on, or back off if it is already on. |
 | PROC_LAYER_TOGGLE_2    | PROC_INDEX + 49 | Bindable: latch profile layer 2. |
+| MOUSE_SCROLL_FLICK_DOWN | PROC_INDEX + 53 (255) | Bindable: scroll wheel "flick" down (see Scroll flick actions below). Named as a mouse action (it pairs with `MOUSE_SCROLL_FLICK_UP`), but implemented as a procedure because it was the last unused index in the entire action space — the mouse range was already full. |
+
+### Scroll flick actions
+`MOUSE_SCROLL_FLICK_UP` (`MOUSE_INDEX + 11`, in [hid.h](/src/headers/hid.h))
+and `MOUSE_SCROLL_FLICK_DOWN` (above) are bindable to any button like any
+other action. Pressing a button bound to one fires the same decelerating
+burst of scroll notches used by the dedicated Alpakka Lite scroll switches
+(see `profile_scroll_flick` in profile.c), sharing that mechanism's
+`SCROLL_BUTTONS` notches/min/max timing config, instead of a single tick per
+press. Unlike `MOUSE_SCROLL_UP`/`MOUSE_SCROLL_DOWN`, releasing the button does
+nothing — the burst is a fire-and-forget timed sequence.
+
+These two actions consume the last free index in the mouse range and the
+last free index in the procedure range respectively: no unused action index
+remains anywhere in the protocol's action enum after this.
 
 ### Config index
 | Key                       | Index |

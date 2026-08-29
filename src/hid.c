@@ -135,6 +135,12 @@ void hid_procedure_press(uint8_t procedure){
     if (procedure == PROC_SLEEP) power_dormant();
     if (procedure == PROC_GYRO_RECORD) webusb_gyro_record_toggle();
     if (procedure == PROC_GYRO_INVERT_X) gyro_invert_x_set(true);  // Hold to invert.
+    if (procedure == MOUSE_SCROLL_FLICK_DOWN) {
+        // Static: profile_scroll_flick schedules delayed alarms that read this
+        // array later, so it must outlive this call, not live on the stack.
+        static Actions actions = {MOUSE_SCROLL_DOWN, 0, 0, 0};
+        profile_scroll_flick(actions);
+    }
     // Profile layers. Hold engages while pressed (released below), toggle
     // latches on the press edge.
     if (procedure == PROC_LAYER_HOLD_1) profile_set_layer(1, true);
@@ -169,6 +175,12 @@ void hid_procedure_release(uint8_t procedure) {
 
 void hid_press(uint8_t key) {
     if (key == KEY_NONE) return;
+    else if (key == MOUSE_SCROLL_FLICK_UP) {
+        // Static: profile_scroll_flick schedules delayed alarms that read this
+        // array later, so it must outlive this call, not live on the stack.
+        static Actions actions = {MOUSE_SCROLL_UP, 0, 0, 0};
+        profile_scroll_flick(actions);
+    }
     else if (key >= PROC_INDEX) hid_procedure_press(key);
     else {
         state_matrix[key] += 1;
@@ -182,6 +194,7 @@ void hid_release(uint8_t key) {
     if (key == KEY_NONE) return;
     else if (key == MOUSE_SCROLL_UP) return;
     else if (key == MOUSE_SCROLL_DOWN) return;
+    else if (key == MOUSE_SCROLL_FLICK_UP) return;
     else if (key >= PROC_INDEX) hid_procedure_release(key);
     else {
         if (state_matrix[key] > 0) {  // Do not allow to wrap / go negative.

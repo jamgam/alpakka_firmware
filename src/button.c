@@ -269,6 +269,8 @@ void Button__reset(Button *self) {
     self->state_primary = false;
     self->state_secondary = false;
     self->state_terciary = false;
+    self->emitted_primary = false;
+    self->timestamps_updated = false;
 }
 
 // Init.
