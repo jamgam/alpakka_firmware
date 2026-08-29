@@ -108,7 +108,13 @@ Pin numbers from 200 to 215 are IO Expander 2, from pin 0 to pin 15.
     #define PIN_SELECT_2 15  // Physical microswitch; also driven by passthrough (share/capture).
     #define PIN_DPAD_LEFT 22  // Physical microswitch; also driven by passthrough (dpad left).
     #define PIN_DPAD_RIGHT 17  // Physical microswitch; also driven by passthrough (dpad right).
-    #define PIN_DPAD_UP 16     // Physical microswitch; also driven by passthrough (dpad up).
+    #ifdef _BOARDS_WAVESHARE_RP2350_ZERO_H
+        // GPIO16 is hardwired to the Zero's onboard WS2812 and not broken
+        // out, so dpad-up moves to a free edge (castellated) GPIO instead.
+        #define PIN_DPAD_UP 1  // Physical microswitch; also driven by passthrough (dpad up).
+    #else
+        #define PIN_DPAD_UP 16     // Physical microswitch; also driven by passthrough (dpad up).
+    #endif
     #define PIN_DPAD_DOWN PIN_VIRTUAL
     // Two extra dedicated microswitches that emit a decelerating scroll-wheel
     // "flick" (see profile.c). Not passthrough/ctrl-app bound; scroll only.
@@ -120,10 +126,25 @@ Pin numbers from 200 to 215 are IO Expander 2, from pin 0 to pin 15.
     #define PIN_L4 PIN_VIRTUAL
     #define PIN_START_1 PIN_VIRTUAL
     #define PIN_START_2 14  // Physical microswitch; also driven by passthrough (mode).
-    #define PIN_A PIN_VIRTUAL
-    #define PIN_B PIN_VIRTUAL
-    #define PIN_X PIN_VIRTUAL
-    #define PIN_Y PIN_VIRTUAL
+    #ifdef _BOARDS_WAVESHARE_RP2350_ZERO_H
+        // Face buttons: silicone domes replaced with physical microswitches.
+        // GPIO 6 and 9 stay reserved for a future 3rd/4th IMU's chip-select
+        // lines (one CS per IMU, sharing SPI0/SPI1 with IMU0/IMU1) — that's
+        // the only part of the front-edge reserve pool actually needed for
+        // that plan, so 26-29 are free for these instead. Also still driven
+        // by passthrough (button_pin_is_pressed ORs with virtual_press, same
+        // as dpad/mode).
+        #define PIN_A 26 // Physical microswitch; also driven by passthrough.
+        #define PIN_B 27 // Physical microswitch; also driven by passthrough.
+        #define PIN_X 28 // Physical microswitch; also driven by passthrough.
+        #define PIN_Y 29 // Physical microswitch; also driven by passthrough.
+    #else
+        // Not wired on the pico2 build; sourced from passthrough only.
+        #define PIN_A PIN_VIRTUAL
+        #define PIN_B PIN_VIRTUAL
+        #define PIN_X PIN_VIRTUAL
+        #define PIN_Y PIN_VIRTUAL
+    #endif
     #define PIN_DHAT_LEFT PIN_NONE
     #define PIN_DHAT_RIGHT PIN_NONE
     #define PIN_DHAT_UP PIN_NONE

@@ -39,7 +39,11 @@ With `apt`, `rpm`, `pacman`, `brew`, or the equivalent package manager of your s
 - `alpakka_lite_dsv`: [Alpakka Lite](https://github.com/steviegalluscio/alpakka-lite) with LSM6DSV and Raspberry Pico.
 - `alpakka_lite_ds3`: [Alpakka Lite](https://github.com/steviegalluscio/alpakka-lite) with LSM6DS3 and Raspberry Pico.
 
-Example usage:
+Default build (Raspberry Pi Pico 2 / RP2350, 1000 Hz tick rate):
+```
+DEVICE=alpakka_lite BOARD=pico2 CFG_TICK_FREQUENCY=1000 make
+```
+Other example usage:
 ```
 DEVICE=alpakka_lite make
 ```

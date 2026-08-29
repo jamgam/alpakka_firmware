@@ -14,7 +14,8 @@ limited to workflow hints that don't belong in user-facing docs.
   `docs/ctrl_protocol.md` in the same change. Never change an enum index on
   one side only.
 - `deps/` and `build/` are vendored/generated — never edit them.
-- Verify changes with `DEVICE=alpakka_lite make` (or `make rebuild` for
-  incremental builds). Flashing and runtime behavior need real hardware
-  (`make load`, `make session`) — say so instead of guessing when a change
-  can only be verified on-device.
+- Verify changes with `DEVICE=alpakka_lite BOARD=pico2 CFG_TICK_FREQUENCY=1000
+  make` (or `make rebuild` for incremental builds), the default build per the
+  readme. Flashing and runtime behavior need real hardware (`make load`,
+  `make session`) — say so instead of guessing when a change can only be
+  verified on-device.

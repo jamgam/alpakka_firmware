@@ -31,12 +31,15 @@ GPIO numbers (not physical Pico pin numbers).
 | 22   | `PIN_DPAD_LEFT`     | Microswitch: dpad left (also driven by passthrough) |
 | 25   | `PIN_LED_BOARD`     | Board status LED (the Pico's onboard LED) |
 
-Unused GPIOs: 1, 6, 9, 23, 24, 26–29 (on a regular Pico, 23/24 are reserved
-for the onboard regulator and VBUS sense).
+Face buttons (`PIN_A`/`PIN_B`/`PIN_X`/`PIN_Y`) are wired on
+`BOARD=waveshare_rp2350_zero` only — see the per-board section below.
+On `BOARD=pico2` they're still `PIN_VIRTUAL`, unused GPIOs there are
+1, 6, 9, 26–29 (and 23/24, but see the caveat below — don't use those
+for anything).
 
-Everything else from the upstream Alpakka (thumbsticks, ABXY, triggers,
-home, etc.) is `PIN_VIRTUAL` — sourced from the passthrough gamepad rather
-than physical inputs — or `PIN_NONE`.
+Everything else from the upstream Alpakka (thumbsticks, ABXY triggers
+other than the face buttons, home, etc.) is `PIN_VIRTUAL` — sourced from
+the passthrough gamepad rather than physical inputs — or `PIN_NONE`.
 
 ## Electrical notes
 
@@ -52,7 +55,14 @@ than physical inputs — or `PIN_NONE`.
   `0` → DM = DP + 1, `1` → DM = DP − 1. The port also needs 5&nbsp;V (VBUS)
   supplied to the downstream gamepad from the board's 5&nbsp;V rail.
 - No ADC is used: the lite build has no analog thumbsticks, so GPIO 26–29
-  are free.
+  are otherwise free on `pico2` (all four are face buttons on the Zero
+  instead — see below).
+- **GPIO 23/24 are not general-purpose on a genuine Pico/Pico 2**: 23 is
+  wired to the onboard SMPS regulator's power-save mode select, and 24 is
+  VBUS sense. Both are technically readable/writable as GPIO, but doing so
+  fights with what's already wired to them on the board — don't repurpose
+  either for a button or anything else on `pico2`. (The Zero's 23/24 don't
+  have this conflict — see below.)
 
 ## Other boards (e.g. Waveshare RP2350-Zero)
 
@@ -67,17 +77,43 @@ DEVICE=alpakka_lite BOARD=waveshare_rp2350_zero make
 Caveats when wiring an RP2350-Zero with the pin map above:
 
 - **GPIO 16 is not usable**: on the Zero it is hardwired to the onboard
-  WS2812 RGB LED and not broken out. `PIN_DPAD_UP` must be remapped in
-  `pin.h` to a free GPIO (1, 6, 9, or 26–29).
-- **GPIO 17–22 and 25 are rear solder pads** on the Zero, not edge pins.
-  They work, but if you'd rather stay on the castellated edge pins, the
-  free pins listed above can take the remapped functions; the PIO-USB pair
-  needs two consecutive GPIOs, e.g. 26/27 or 28/29 (adjust `PIN_USB_DP`
-  and `PIN_USB_PINOUT` accordingly).
+  WS2812 RGB LED and not broken out, so `PIN_DPAD_UP` is a hard conflict
+  there (not just a preference) and is remapped to **GPIO 1** in `pin.h`,
+  keyed off the SDK's `_BOARDS_WAVESHARE_RP2350_ZERO_H` board guard so a
+  `BOARD=pico2` build is unaffected and keeps dpad-up on GPIO 16.
+- **GPIO 17–25 are rear solder pads** on the Zero, not edge pins (this
+  includes 23/24, confirmed on the physical board — they're free GPIOs
+  unlike on the Pico, but still on the back). 17–22 and 25 are used as-is
+  here (dpad left/right, scroll up/down, the PIO-USB passthrough pair,
+  and the LED pin) — no electrical conflict, just less convenient to
+  hand-solder. This intentionally uses up the rear-pad budget now so any
+  future additions (e.g. more IMUs) only need the front castellated edge;
+  23/24 are left free on the rear and aren't part of that front-edge plan.
 - **No plain status LED**: the Zero's only LED is the WS2812, which
   `led.c` cannot drive via `gpio_put`. GPIO 25 is an ordinary pad there,
   so either wire an external LED (GPIO → resistor → LED → GND) or accept
   losing the status LED.
-- GPIO 23/24 are regular free GPIOs on the Zero (unlike the Pico).
+- **Face buttons**: `PIN_A`/`PIN_B`/`PIN_X`/`PIN_Y` are GPIO 26/27/28/29
+  respectively — silicone domes replaced with physical microswitches,
+  keyed off the same `_BOARDS_WAVESHARE_RP2350_ZERO_H` guard as the
+  dpad-up remap, so `pico2` is unaffected and keeps them `PIN_VIRTUAL`.
+- **Reserved for future IMUs**: GPIO 6 and 9 are free, front-edge GPIOs,
+  left unused so a future 3rd/4th IMU's chip-select lines can go there
+  instead of the rear pads — one CS pin per IMU, sharing SPI0/SPI1 with
+  IMU0/IMU1, is all that plan actually needs. `GET_SPI_CHANNEL` in
+  `bus.h` will need extending to route the new CS pins to a bus.
 - Flash is 4&nbsp;MB; the config/NVM area at `NVM_CONFIG_ADDR`
   (0x001D0000 ≈ 1.8&nbsp;MB) fits fine.
+- **Power, from the board's own schematic** (`files.waveshare.com/wiki/RP2350-Zero/RP2350_Zero.pdf`):
+  the 23-pin front header (`P1`) breaks out GPIO 0–15 and 26–29 (pins 1–20)
+  plus, on pins 21–23, `3V3` / `GND` / `VBUS`. Unlike a genuine Raspberry Pi
+  Pico, **there's no VSYS pin** — `VBUS` goes directly into an onboard
+  3.3&nbsp;V LDO (`ME6217C33M5G`), so it *is* the external power input, not
+  just a USB-sense line. To power this from a donor controller's battery/
+  regulator: donor 5V → `P1` pin 23 (`VBUS`), donor GND → `P1` pin 22
+  (`GND`, or the rear header `P2` pin 1, which is also GND). `P1` pin 21
+  (`3V3`) is the LDO's *output* — don't feed power into it. Don't power via
+  `VBUS` while a USB-C cable is also plugged in; both share that net with
+  no isolation diode between them. The PIO-USB passthrough port's 5V need
+  (see above) should tap this same `VBUS` net, since the board's own
+  USB-C `VBUS` won't be live unless a cable is actually connected.
