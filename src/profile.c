@@ -53,10 +53,10 @@ bool enabled_all = true;
 bool enabled_abxy = true;
 bool profile_led_lock = false;  // Extern.
 
-#ifdef DEVICE_ALPAKKA_LITE
-// Two dedicated physical microswitches that emit a realistic scroll-wheel
-// "flick" on each press: a burst of notches that starts fast and coasts to a
-// stop, like giving a real wheel a spin. Not passthrough- or ctrl-app-bound.
+// Scroll wheel "flick": a burst of notches that starts fast and coasts to a
+// stop, like giving a real wheel a spin, instead of one notch per press.
+// Used by the dedicated Alpakka Lite scroll switches below, and by the
+// bindable MOUSE_SCROLL_FLICK_UP/DOWN actions (see hid.c) on any device.
 //
 // Each entry is the cumulative delay (ms, from the moment of the press) at
 // which one scroll notch fires. Widening gaps == deceleration. hid_press of a
@@ -68,19 +68,10 @@ bool profile_led_lock = false;  // Extern.
 // the shape stays but the speed varies. Notch count and duration window come
 // from the config (SCROLL_BUTTONS, settable from the ctrl app); every flick
 // fires the exact configured notch count, so the scroll distance never
-// changes under you. A per-profile meta override can force single-trigger
-// (plain button) or flick behavior regardless of the global setting.
+// changes under you.
 static const uint16_t scroll_gap_base[] = {13, 11, 10, 11, 15, 19};  // measured flick shape
 #define SCROLL_GAP_BASE_LEN (sizeof(scroll_gap_base) / sizeof(scroll_gap_base[0]))
 #define SCROLL_NOTCHES_MAX 24
-
-typedef struct {
-    bool state;
-    uint64_t ts;
-    bool held_single;  // Press was emitted in single mode; release when the button releases.
-} ScrollButton;
-static ScrollButton scroll_up;
-static ScrollButton scroll_down;
 
 // Tiny xorshift32 PRNG. Self-seeds from the timer on first use; we don't need
 // cryptographic quality, just per-flick variety.
@@ -98,11 +89,10 @@ static float scroll_rng_range(float lo, float hi) {
     return lo + (hi - lo) * ((scroll_rng_next() & 0xFFFF) / 65535.0f);
 }
 
-// Fire one flick of the given actions (whatever the ctrl app has bound to the
-// rotary up/down slot). Each notch is a press + short release so non-scroll
-// bindings behave as taps instead of sticking; scroll bindings ignore the
-// release and just accumulate one notch, giving the flick.
-static void profile_scroll_flick(uint8_t *actions) {
+// Fire one flick of the given actions. Each notch is a press + short release
+// so non-scroll bindings behave as taps instead of sticking; scroll bindings
+// ignore the release and just accumulate one notch, giving the flick.
+void profile_scroll_flick(uint8_t *actions) {
     uint8_t notches = config_get_scroll_notches();
     if (notches > SCROLL_NOTCHES_MAX) notches = SCROLL_NOTCHES_MAX;
     if (notches <= 1) {
@@ -139,6 +129,17 @@ static void profile_scroll_flick(uint8_t *actions) {
         if (i < gaps) t += (uint32_t)(w[i] * scale + 0.5f);
     }
 }
+
+#ifdef DEVICE_ALPAKKA_LITE
+// Two dedicated physical microswitches that emit a scroll flick (above) on
+// each press. Not passthrough- or ctrl-app-bound.
+typedef struct {
+    bool state;
+    uint64_t ts;
+    bool held_single;  // Press was emitted in single mode; release when the button releases.
+} ScrollButton;
+static ScrollButton scroll_up;
+static ScrollButton scroll_down;
 
 // Effective behavior for the active profile: the per-profile meta override
 // (1=single, 2=flick) wins over the global config (0=flick, 1=single).
@@ -215,8 +216,11 @@ static void profile_scroll_buttons_init() {
 }
 #endif
 
+ProfileReportSectionTimes profile_report_section_times;
+
 void Profile__report(Profile *self) {
     if (!enabled_all) return;
+    uint32_t t = time_us_32();
     bus_i2c_io_cache_update();
     home.report(&home);
     if (enabled_abxy) {
@@ -240,18 +244,26 @@ void Profile__report(Profile *self) {
     self->l4.report(&self->l4);
     self->r4.report(&self->r4);
     self->rotary.report(&self->rotary);
+    profile_report_section_times.buttons = time_us_32() - t;
+    t = time_us_32();
     self->left_thumbstick.report(&self->left_thumbstick);
     #if defined DEVICE_ALPAKKA_V0
         self->dhat.report(&self->dhat);
     #elif defined DEVICE_ALPAKKA_V1 || DEVICE_ALPAKKA_LITE
         self->right_thumbstick.report(&self->right_thumbstick);
     #endif
+    profile_report_section_times.thumbsticks = time_us_32() - t;
+    t = time_us_32();
     self->gyro.report(&self->gyro);
+    profile_report_section_times.gyro = time_us_32() - t;
+    profile_report_section_times.extras = 0;
     #ifdef DEVICE_ALPAKKA_LITE
+        t = time_us_32();
         profile_report_scroll_buttons(self);
         for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
             self->extras[i].report(&self->extras[i]);
         }
+        profile_report_section_times.extras = time_us_32() - t;
     #endif
 }
 
@@ -621,12 +633,45 @@ uint8_t profile_get_active_layer() {
     return profile_active_layer;
 }
 
+// Clear a profile runtime's button edge-detection state (but not the HID
+// matrix, see pending_matrix_reset). Called on the runtime a layer swap is
+// entering, so a button that is already held physically does not find itself
+// still marked pressed from a previous visit to that runtime: with state
+// cleared, the next report sees a fresh press edge and (re-)engages whatever
+// that runtime binds, instead of silently sitting out until the physical
+// button is released and pressed again.
+static void profile_resync_buttons(Profile *self) {
+    self->a.reset(&self->a);
+    self->b.reset(&self->b);
+    self->x.reset(&self->x);
+    self->y.reset(&self->y);
+    self->dpad_left.reset(&self->dpad_left);
+    self->dpad_right.reset(&self->dpad_right);
+    self->dpad_up.reset(&self->dpad_up);
+    self->dpad_down.reset(&self->dpad_down);
+    self->select_1.reset(&self->select_1);
+    self->select_2.reset(&self->select_2);
+    self->start_1.reset(&self->start_1);
+    self->start_2.reset(&self->start_2);
+    self->l1.reset(&self->l1);
+    self->l2.reset(&self->l2);
+    self->r1.reset(&self->r1);
+    self->r2.reset(&self->r2);
+    self->l4.reset(&self->l4);
+    self->r4.reset(&self->r4);
+    #ifdef DEVICE_ALPAKKA_LITE
+    for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
+        self->extras[i].reset(&self->extras[i]);
+    }
+    #endif
+}
+
 static void profile_apply_layer(uint8_t target, uint8_t hold_pin) {
     if (target == profile_active_layer) return;
-    info("Profile: Layer %i\n", target);
     profile_active_layer = target;
     layer_hold_pin = hold_pin;
     pending_matrix_reset = true;
+    profile_resync_buttons(target ? &profile_layers[target] : &profiles[profile_active_index]);
     // The app tracks the active layer through the same share as the profile.
     webusb_set_pending_config_share(ACTIVE_PROFILE);
     profile_update_leds();

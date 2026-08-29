@@ -33,6 +33,21 @@ static DeviceMode device_mode = WIRED;
 static bool battery_low = false;
 static uint64_t system_clock = 0;
 
+// Per-tick breakdown of loop_controller_task, in microseconds. Only
+// populated for the sections that actually ran that tick (eg hid vs
+// wireless are mutually exclusive), used to spot which sub-task is
+// responsible when the tick overruns its budget.
+typedef struct {
+    uint32_t config_sync;
+    uint32_t passthrough;
+    uint32_t profile_report;
+    uint32_t hid_report;
+    uint32_t wireless;
+    uint32_t uart;
+    uint32_t board_led;
+} LoopSectionTimes;
+static LoopSectionTimes loop_section_times;
+
 DeviceMode loop_get_device_mode() {
     return device_mode;
 }
@@ -204,19 +219,29 @@ void loop_dongle_init() {
 }
 
 void loop_controller_task() {
+    loop_section_times = (LoopSectionTimes){0};
+    uint32_t t;
     // Write flash if needed.
+    t = time_us_32();
     config_sync();
+    loop_section_times.config_sync = time_us_32() - t;
     // Gather values for input sources.
     #ifdef DEVICE_ALPAKKA_LITE
+        t = time_us_32();
         passthrough_report();
+        loop_section_times.passthrough = time_us_32() - t;
     #endif
+    t = time_us_32();
     profile_report_active();
+    loop_section_times.profile_report = time_us_32() - t;
     // Report to the correct channel.
     if (device_mode == WIRED) {
         static uint64_t last_report_ts = 0;
         uint64_t now = time_us_64();
         // Report to USB.
+        t = time_us_32();
         bool reported = hid_report_wired();
+        loop_section_times.hid_report = time_us_32() - t;
         if (reported) {
             last_report_ts = now;
         } else {
@@ -232,16 +257,22 @@ void loop_controller_task() {
         }
     }
     if (device_mode == WIRELESS) {
+        t = time_us_32();
         wireless_controller_task();
+        loop_section_times.wireless = time_us_32() - t;
         // Switch to wired if USB is connected (check once per second).
         static uint16_t i = 0;
         i++;
         if ((!(i % CFG_TICK_FREQUENCY)) && usb_is_connected()) set_wired();
     }
     // Listen to UART commands.
+    t = time_us_32();
     uart_listen_serial();
+    loop_section_times.uart = time_us_32() - t;
     // Update state of board LED.
+    t = time_us_32();
     board_led();
+    loop_section_times.board_led = time_us_32() - t;
 }
 
 void loop_dongle_task() {
@@ -310,7 +341,29 @@ void loop_run() {
         }
         // Overloaded tick indicator (only when the task itself overran, so
         // that catch-up ticks below do not spam and re-block the UART).
-        if (used > CFG_TICK_INTERVAL_IN_US) info("+");
+        if (used > CFG_TICK_INTERVAL_IN_US) {
+            #if defined DEVICE_IS_ALPAKKA
+                info(
+                    "+ used=%lu cfg=%lu pt=%lu prof=%lu (btn=%lu stk=%lu gyro=%lu[spi0=%lu/%u spi1=%lu/%u] ext=%lu) hid=%lu wl=%lu uart=%lu led=%lu\n",
+                    used,
+                    loop_section_times.config_sync,
+                    loop_section_times.passthrough,
+                    loop_section_times.profile_report,
+                    profile_report_section_times.buttons,
+                    profile_report_section_times.thumbsticks,
+                    profile_report_section_times.gyro,
+                    imu_debug_fifo_spi_us[0], imu_debug_fifo_count[0],
+                    imu_debug_fifo_spi_us[1], imu_debug_fifo_count[1],
+                    profile_report_section_times.extras,
+                    loop_section_times.hid_report,
+                    loop_section_times.wireless,
+                    loop_section_times.uart,
+                    loop_section_times.board_led
+                );
+            #else
+                info("+");
+            #endif
+        }
         // Idling control.
         deadline = delayed_by_us(deadline, CFG_TICK_INTERVAL_IN_US);
         if (!time_reached(deadline)) sleep_until(deadline);

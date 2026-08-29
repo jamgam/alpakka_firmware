@@ -69,8 +69,22 @@ struct Profile_struct {
 };
 Profile Profile_ ();
 
+// Per-tick breakdown of Profile__report, in microseconds, used to spot which
+// input group is responsible when a loop tick overruns its budget.
+typedef struct {
+    uint32_t buttons;
+    uint32_t thumbsticks;
+    uint32_t gyro;
+    uint32_t extras;
+} ProfileReportSectionTimes;
+extern ProfileReportSectionTimes profile_report_section_times;
+
 void profile_init();
 void profile_report_active();
+// Fire one scroll-wheel "flick" burst of the given actions (see profile.c).
+// Used both by the dedicated Alpakka Lite scroll switches and by the
+// bindable MOUSE_SCROLL_FLICK_UP/DOWN actions (see hid.c).
+void profile_scroll_flick(uint8_t *actions);
 void profile_reset_home_sleep(bool now);
 void profile_set_home(bool state);
 void profile_set_home_gamepad(bool state);
