@@ -233,15 +233,24 @@ usbh_class_driver_t const* usbh_app_driver_get_cb(uint8_t* driver_count){
 // from the upstream Linux hid-playstation.c DS4 report structs. Several
 // buttons have no standard DS4 report bits of their own and are faked
 // through other fields, confirmed against hardware capture and the
-// controller's own button labels: the paddles fake a touchpad touch with
-// no click (X either side of center distinguishes left/right); Back/Select
-// fakes a touchpad touch *with* the click bit set (which is also how it's
-// told apart from a paddle touch -- see touchpad_click below); Capture
-// fakes DS4's Share bit, unrelated to the touchpad; "M" reuses the
-// otherwise-unused L2-digital bit, inverted.
+// controller's own button labels, each faking a touchpad touch at one of
+// three fixed, distinct X values -- confirmed against a hardware capture
+// (LOG_PASSTHROUGH): the paddles at DS4_PADDLE_L_X/R_X below, no click; and
+// Back/Select at its own fixed X (unused here, see gamepad.bits.back)
+// *with* the click bit set. Since there are only two touch points but three
+// possible fake touches, any two of {Back, paddle L, paddle R} can be
+// reported at once (one per point) but never all three -- an inherent
+// limit of this fake-touchpad encoding, not a bug. Paddle detection matches
+// each point's X exactly against the known constants rather than trusting
+// any active touch left/right of center, since an unrelated point can read
+// active with a stray X while another point carries a real button (e.g.
+// Back's own point sits far left of paddle L's, so a naive left/right split
+// misreads Back as paddle L). Capture fakes DS4's Share bit, unrelated to
+// the touchpad; "M" reuses the otherwise-unused L2-digital bit, inverted.
 #define DS4_VID 0x054C
 #define DS4_PID 0x09CC
-#define DS4_TOUCHPAD_MID_X 960
+#define DS4_PADDLE_L_X 455
+#define DS4_PADDLE_R_X 1455
 
 static void ds4_apply_dpad(uint8_t hat) {
     gamepad.bits.dpad_up    = (hat == 0 || hat == 1 || hat == 7);
@@ -251,9 +260,12 @@ static void ds4_apply_dpad(uint8_t hat) {
 }
 
 static void ds4_report_parse(uint8_t const *r, uint16_t len) {
-    // Report id (1) + common (32) + touch reports; we only read the first
-    // touch point of the first touch report, offset 34-38.
-    if (len < 39 || r[0] != 0x01) return;
+    // Report id (1) + common (32) + touch reports; we only read both touch
+    // points of the first touch report, offset 34-42 (point 0: 35-38, point
+    // 1: 39-42). Both points are read (not just point 0) because Tegenaria
+    // reports each paddle as its own touch point, so pressing both paddles
+    // at once needs both slots to register both presses.
+    if (len < 43 || r[0] != 0x01) return;
 
     mutex_enter_blocking(&passthrough_mutex);
 
@@ -293,15 +305,28 @@ static void ds4_report_parse(uint8_t const *r, uint16_t len) {
     gamepad.bits.l2 = r[8] > TRIGGER_THRESHOLD;
     gamepad.bits.r2 = r[9] > TRIGGER_THRESHOLD;
 
-    bool touch_active = !(r[35] & 0x80);
-    uint16_t touch_x = ((r[37] & 0x0F) << 8) | r[36];
+    bool touch0_active = !(r[35] & 0x80);
+    uint16_t touch0_x = ((r[37] & 0x0F) << 8) | r[36];
+    bool touch1_active = !(r[39] & 0x80);
+    uint16_t touch1_x = ((r[41] & 0x0F) << 8) | r[40];
 
     gamepad.bits.share = false;  // No distinct output bit; folded into "capture" below.
     gamepad.bits.mode = m_pressed;  // "M" -> start_2.
     gamepad.bits.back = touchpad_click;
     gamepad.bits.capture = ds4_share;
-    gamepad.bits.paddle_l = touch_active && !touchpad_click && touch_x < DS4_TOUCHPAD_MID_X;
-    gamepad.bits.paddle_r = touch_active && !touchpad_click && touch_x >= DS4_TOUCHPAD_MID_X;
+    gamepad.bits.paddle_l =
+        (touch0_active && touch0_x == DS4_PADDLE_L_X) ||
+        (touch1_active && touch1_x == DS4_PADDLE_L_X);
+    gamepad.bits.paddle_r =
+        (touch0_active && touch0_x == DS4_PADDLE_R_X) ||
+        (touch1_active && touch1_x == DS4_PADDLE_R_X);
+
+    if (logging_has_mask(LOG_PASSTHROUGH)) {
+        info(
+            "DS4 raw: click=%d t0=%d,%d t1=%d,%d\n",
+            touchpad_click, touch0_active, touch0_x, touch1_active, touch1_x
+        );
+    }
 
     mutex_exit(&passthrough_mutex);
 }

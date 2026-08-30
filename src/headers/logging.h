@@ -15,6 +15,7 @@ typedef enum _LogMask {
     LOG_USB = 1,
     LOG_TOUCH_SENS = 2,
     LOG_WIRELESS = 4,
+    LOG_PASSTHROUGH = 8,
 } LogMask;
 
 void logging_set_onloop(bool value);

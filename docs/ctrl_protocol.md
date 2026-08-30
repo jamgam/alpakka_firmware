@@ -104,6 +104,12 @@ remains anywhere in the protocol's action enum after this.
 | ACTIVE_PROFILE            | 13
 | PROFILE_LAYERS            | 14
 
+`LOG_MASK` payload: preset byte is a bitmask, `LOG_BASIC` (0) plus any of
+`LOG_USB` (1), `LOG_TOUCH_SENS` (2), `LOG_WIRELESS` (4), `LOG_PASSTHROUGH` (8,
+Alpakka Lite: raw DS4 passthrough report fields, e.g. touchpad click/touch
+points, logged from `ds4_report_parse`). Off by default; the app's log panel
+toggles bits so verbose logging doesn't cost anything in normal use.
+
 `GYRO_ACCEL_CURVE` payload: preset byte is the mode (0 = off, 1 = linear ramp),
 followed by 6 value bytes: slow multiplier &times;10, fast multiplier &times;10,
 then slow and fast thresholds as uint16 little-endian in dps &times;100
