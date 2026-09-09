@@ -31,15 +31,28 @@ uint8_t profile_active_layer = 0;
 // Physical pin of the switch holding the active layer, PIN_NONE when the layer
 // was latched or engaged from a button with no hardware pin of its own.
 uint8_t layer_hold_pin = PIN_NONE;
+// Byte offsets, within a Profile struct, of buttons whose press latched a
+// layer toggle and has not yet been seen released; -1 for an unused slot.
+// More than one slot is needed because two different buttons can each be
+// bound to a toggle and held at once. A pin cannot identify these on its own:
+// most buttons on a passthrough-driven board (see passthrough_report) share
+// the same PIN_VIRTUAL placeholder pin, and their "pressed" state is
+// refreshed independently of any Button struct's own edge-detection anyway.
+// The offset instead locates the same button slot inside whichever profile is
+// presently active, layer over layer. See profile_toggle_layer.
+#define LAYER_TOGGLE_GUARD_SLOTS 4
+static int32_t layer_toggle_guard_offsets[LAYER_TOGGLE_GUARD_SLOTS] = {-1, -1, -1, -1};
 static void profile_check_layer_hold();
+static void profile_check_layer_toggle_guard();
 static void profile_apply_layer(uint8_t target, uint8_t hold_pin);
 
 // Matrix reset.
 bool pending_reset = false;
 uint8_t pending_reset_keep;  // Action that must be kept between resets.
-// A layer swap resets the HID matrix but deliberately not the button runtimes:
-// the button holding the layer is mid-press, and clearing its state would make
-// it fire the layer action again on the next cycle, forever.
+// A layer swap resets the HID matrix, and also the entering runtime's button
+// edge-detection state (see profile_resync_buttons) so a button already held
+// physically resumes whatever it binds on the new layer, instead of sitting
+// out until it is released and pressed again.
 bool pending_matrix_reset = false;
 
 // Home button.
@@ -53,10 +66,14 @@ bool enabled_all = true;
 bool enabled_abxy = true;
 bool profile_led_lock = false;  // Extern.
 
-// Scroll wheel "flick": a burst of notches that starts fast and coasts to a
-// stop, like giving a real wheel a spin, instead of one notch per press.
-// Used by the dedicated Alpakka Lite scroll switches below, and by the
-// bindable MOUSE_SCROLL_FLICK_UP/DOWN actions (see hid.c) on any device.
+// "Flick": a burst of notches that starts fast and coasts to a stop, like
+// giving a real wheel a spin, instead of one notch per press. Despite the
+// scroll-wheel name/origin, profile_scroll_flick presses+releases whatever
+// actions it's given, so it also backs the generic ButtonMode FLICK modifier
+// (see Button__handle_normal in button.c), which lets any NORMAL-mode button
+// fire its bound actions as a flick burst instead of a plain press. Used by
+// the dedicated Alpakka Lite scroll switches below, and by the bindable
+// MOUSE_SCROLL_FLICK_UP/DOWN actions (see hid.c) on any device.
 //
 // Each entry is the cumulative delay (ms, from the moment of the press) at
 // which one scroll notch fires. Widening gaps == deceleration. hid_press of a
@@ -131,55 +148,13 @@ void profile_scroll_flick(uint8_t *actions) {
 }
 
 #ifdef DEVICE_ALPAKKA_LITE
-// Two dedicated physical microswitches that emit a scroll flick (above) on
-// each press. Not passthrough- or ctrl-app-bound.
-typedef struct {
-    bool state;
-    uint64_t ts;
-    bool held_single;  // Press was emitted in single mode; release when the button releases.
-} ScrollButton;
-static ScrollButton scroll_up;
-static ScrollButton scroll_down;
-
-// Effective behavior for the active profile: the per-profile meta override
-// (1=single, 2=flick) wins over the global config (0=flick, 1=single).
-static bool profile_scroll_single_mode() {
-    if (profile_active_index < PROFILE_SLOTS) {
-        CtrlProfileMeta *meta = &config_profile_read(profile_active_index)->sections[SECTION_META].meta;
-        if (meta->scroll_override == 1) return true;
-        if (meta->scroll_override == 2) return false;
-    }
-    return config_get_scroll_mode() == 1;
-}
-
-static void profile_scroll_button(uint8_t pin, ScrollButton *btn, uint8_t *actions) {
-    bool pressed = !gpio_get(pin);  // Active-low with internal pull-up.
-    if (pressed && !btn->state) {
-        // Debounce the press edge (mirrors CFG_PRESS_DEBOUNCE for buttons).
-        if (time_us_64() < btn->ts + (CFG_PRESS_DEBOUNCE * 1000)) return;
-        btn->state = true;
-        btn->ts = time_us_64();
-        if (profile_scroll_single_mode()) {
-            // Single trigger: behave like a plain button, one press now and
-            // the release when the physical button is released (so holds
-            // still work for non-scroll bindings).
-            btn->held_single = true;
-            hid_press_multiple(actions);
-        } else {
-            profile_scroll_flick(actions);
-        }
-    } else if (!pressed && btn->state) {
-        btn->state = false;
-        btn->ts = time_us_64();
-        if (btn->held_single) {
-            btn->held_single = false;
-            hid_release_multiple(actions);
-        }
-    }
-}
-
 // Physical modded buttons, in the SECTION_EXTRA_BUTTONS wire order (left
-// column top to bottom, then right column top to bottom).
+// column top to bottom, then right column top to bottom). Always the real
+// hardware pin regardless of configured mode -- see the extras loop in
+// Profile__load_from_config, which is the only thing that reads real
+// hardware for these 7 switches. GP18/GP19 (EL3/ER3) get their GPIO
+// init/pull-up for free from Button_() when the extras loop constructs
+// those slots, same as the other 5.
 static const uint8_t extra_button_pins[EXTRA_BUTTONS_COUNT] = {
     PIN_DPAD_LEFT,    // EL4 (bottom left).
     PIN_SCROLL_DOWN,  // EL3.
@@ -189,30 +164,24 @@ static const uint8_t extra_button_pins[EXTRA_BUTTONS_COUNT] = {
     PIN_DPAD_RIGHT,   // ER2.
     PIN_START_2,      // ER1 (top right).
 };
-#define EXTRA_SCROLL_DOWN_SLOT 1
-#define EXTRA_SCROLL_UP_SLOT 4
 
-// GP18/GP19 fire whatever the ctrl app has bound to the active profile's rotary
-// up/down slots (the Lite has no physical rotary, so those bindings are free to
-// repurpose and stay remappable in the app). Default binding is scroll up/down.
-// Skipped when the extra-buttons section diverted the switch to its own actions.
-static void profile_report_scroll_buttons(Profile *self) {
-    Rotary *r = &self->rotary;
-    if (!self->extras[EXTRA_SCROLL_UP_SLOT].mode) {
-        profile_scroll_button(PIN_SCROLL_UP, &scroll_up, r->actions[r->mode][ROTARY_UP]);
+// Physical (hardware) state of the 7 extra modded switches, packed bit i =
+// extra_button_pins[i] (EL4,EL3,EL2,EL1,ER3,ER2,ER1), regardless of each
+// switch's configured mode. Unlike Profile.extras[i].is_pressed(), this is a
+// non-destructive peek (is_pressed() consumes virtual_press as a side
+// effect) -- for the app's passthrough tester page, which shows it alongside
+// passthrough state since it is not itself driven by the passthrough
+// gamepad.
+uint8_t profile_get_extra_buttons_physical() {
+    uint8_t out = 0;
+    for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
+        if (button_pin_is_pressed(extra_button_pins[i])) out |= (1 << i);
     }
-    if (!self->extras[EXTRA_SCROLL_DOWN_SLOT].mode) {
-        profile_scroll_button(PIN_SCROLL_DOWN, &scroll_down, r->actions[r->mode][ROTARY_DOWN]);
-    }
+    return out;
 }
-
-static void profile_scroll_buttons_init() {
-    gpio_init(PIN_SCROLL_UP);
-    gpio_set_dir(PIN_SCROLL_UP, GPIO_IN);
-    gpio_pull_up(PIN_SCROLL_UP);
-    gpio_init(PIN_SCROLL_DOWN);
-    gpio_set_dir(PIN_SCROLL_DOWN, GPIO_IN);
-    gpio_pull_up(PIN_SCROLL_DOWN);
+#else
+uint8_t profile_get_extra_buttons_physical() {
+    return 0;
 }
 #endif
 
@@ -259,7 +228,6 @@ void Profile__report(Profile *self) {
     profile_report_section_times.extras = 0;
     #ifdef DEVICE_ALPAKKA_LITE
         t = time_us_32();
-        profile_report_scroll_buttons(self);
         for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
             self->extras[i].report(&self->extras[i]);
         }
@@ -319,29 +287,31 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     self->l4 =         Button_from_ctrl(PIN_L4,         profile->sections[SECTION_L4]);
     self->r4 =         Button_from_ctrl(PIN_R4,         profile->sections[SECTION_R4]);
     #ifdef DEVICE_ALPAKKA_LITE
-    // Extra (modded) buttons: mode zero inherits the stock behavior of the
-    // switch; any other mode diverts the physical switch to its own actions,
-    // and the stock section falls back to passthrough (virtual) presses only.
-    // The mode byte carries ButtonMode bits and the hold/double action groups
-    // live in the companion SECTION_EXTRA_BUTTONS_AUX section, so the extras
-    // support the full regular button behaviors (hold, double, long, sticky).
+    // Extra (modded) buttons: each of the 7 physical switches does only
+    // what SECTION_EXTRA_BUTTONS binds it to, full stop -- no fallback to
+    // the stock section's own behavior for an unconfigured (mode 0) slot.
+    // Physical control of a shared pin belongs exclusively to the extras
+    // Button; the corresponding stock field (dpad_left/up, select_2,
+    // dpad_right, start_2) is always forced virtual-only below, so it can
+    // still be driven by passthrough's virtual_press but never reads real
+    // hardware itself. The mode byte carries ButtonMode bits and the
+    // hold/double action groups live in the companion
+    // SECTION_EXTRA_BUTTONS_AUX section, so the extras support the full
+    // regular button behaviors (hold, double, long, sticky).
     CtrlExtraButtons extras = profile->sections[SECTION_EXTRA_BUTTONS].extra_buttons;
     CtrlExtraButtonsAux extras_aux = profile->sections[SECTION_EXTRA_BUTTONS_AUX].extra_buttons_aux;
     for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
         CtrlExtraButton extra = extras.buttons[i];
         CtrlExtraButtonAux aux = extras_aux.buttons[i];
-        uint8_t pin = extra.mode ? extra_button_pins[i] : PIN_NONE;
         self->extras[i] = Button_(
-            pin, extra.mode, extra.actions,
+            extra_button_pins[i], extra.mode, extra.actions,
             aux.actions_secondary, aux.actions_terciary);
     }
-    if (extras.buttons[0].mode) self->dpad_left.pin  = PIN_VIRTUAL;
-    if (extras.buttons[2].mode) self->dpad_up.pin    = PIN_VIRTUAL;
-    if (extras.buttons[3].mode) self->select_2.pin   = PIN_VIRTUAL;
-    if (extras.buttons[5].mode) self->dpad_right.pin = PIN_VIRTUAL;
-    if (extras.buttons[6].mode) self->start_2.pin    = PIN_VIRTUAL;
-    // Scroll switches (slots 1 and 4) are skipped in
-    // profile_report_scroll_buttons when diverted.
+    self->dpad_left.pin  = PIN_VIRTUAL;
+    self->dpad_up.pin    = PIN_VIRTUAL;
+    self->select_2.pin   = PIN_VIRTUAL;
+    self->dpad_right.pin = PIN_VIRTUAL;
+    self->start_2.pin    = PIN_VIRTUAL;
     #endif
     // Rotary.
     CtrlRotary up = profile->sections[SECTION_ROTARY_UP].rotary;
@@ -530,6 +500,8 @@ void profile_report_active() {
     }
     // Drop a layer whose switch was released before anything is reported.
     profile_check_layer_hold();
+    // Re-arm the layer toggle guard once its switch is released.
+    profile_check_layer_toggle_guard();
     // Reset all profiles (state) if needed.
     if (pending_reset) profile_reset_all();
     // A layer swap only clears the outputs (see pending_matrix_reset): actions
@@ -643,7 +615,10 @@ uint8_t profile_get_active_layer() {
 // still marked pressed from a previous visit to that runtime: with state
 // cleared, the next report sees a fresh press edge and (re-)engages whatever
 // that runtime binds, instead of silently sitting out until the physical
-// button is released and pressed again.
+// button is released and pressed again. This applies even to the button that
+// triggered the swap, so any other action bundled on the same key resumes;
+// profile_toggle_layer guards separately against that same fresh edge
+// re-triggering the layer switch itself.
 static void profile_resync_buttons(Profile *self) {
     self->a.reset(&self->a);
     self->b.reset(&self->b);
@@ -700,9 +675,51 @@ void profile_set_layer(uint8_t layer, bool state) {
     }
 }
 
+// Byte offset of `trigger` within `source`, or -1 if `trigger` is not one of
+// source's own button members (e.g. the always-on home button is not part of
+// any Profile struct, or there was no reporting button at all).
+static int32_t profile_button_offset(Profile *source, Button *trigger) {
+    if (!trigger) return -1;
+    intptr_t offset = (uint8_t*)trigger - (uint8_t*)source;
+    if (offset < 0 || (size_t)offset + sizeof(Button) > sizeof(Profile)) return -1;
+    return (int32_t)offset;
+}
+
+// Like Button__is_pressed, but never consumes virtual_press: used to poll
+// whether a button is still held without disturbing its own report.
+static bool profile_button_is_held(Button *self) {
+    if (self->pin == PIN_NONE) return false;
+    if (self->virtual_press) return true;
+    if (self->pin == PIN_VIRTUAL) return false;
+    return button_pin_is_pressed(self->pin);
+}
+
 void profile_toggle_layer(uint8_t layer) {
     if (layer == 0 || layer >= CFG_PROFILE_LAYERS) return;
-    // Latched, so no pin is watched: the layer stays until triggered again.
+    // Entering the target layer gives every button (including this one) a
+    // fresh press edge (see profile_resync_buttons); a passthrough-driven
+    // button's "pressed" state is also refreshed independently of that edge,
+    // every tick, for as long as it is held (see passthrough_report). Either
+    // way, a toggle bound on both layers to the same key would fire again
+    // immediately off the continued press, flipping straight back before the
+    // key is ever released. Guard against a re-fire from the same still-held
+    // button (one slot per still-held toggle button, since more than one can
+    // be held at a time); a slot is freed again once its button is seen not
+    // held (see profile_check_layer_toggle_guard).
+    int32_t offset = profile_button_offset(profile_get_active(false), button_reporting);
+    if (offset >= 0) {
+        int8_t free_slot = -1;
+        for (uint8_t i = 0; i < LAYER_TOGGLE_GUARD_SLOTS; i++) {
+            if (layer_toggle_guard_offsets[i] == offset) return;
+            if (free_slot < 0 && layer_toggle_guard_offsets[i] < 0) free_slot = i;
+        }
+        // If every slot is taken, this button's own re-fires go unguarded
+        // until one frees up: an unlikely case of more simultaneously-held
+        // toggle buttons than we track.
+        if (free_slot >= 0) layer_toggle_guard_offsets[free_slot] = offset;
+    }
+    // Latched, so no button is watched for dropping the layer: it stays until
+    // triggered again.
     profile_apply_layer(profile_active_layer == layer ? 0 : layer, PIN_NONE);
 }
 
@@ -714,6 +731,20 @@ static void profile_check_layer_hold() {
     if (layer_hold_pin == PIN_NONE) return;
     if (button_pin_is_pressed(layer_hold_pin)) return;
     profile_apply_layer(0, PIN_NONE);
+}
+
+// Free a guard slot once the button that latched it has been seen not held,
+// so the next press on it can toggle again. Looked up fresh in whichever
+// profile is presently active: the button that triggered a swap belongs to
+// the runtime being left, which stops being reported (and so stops being fed
+// by passthrough) the moment the swap happens.
+static void profile_check_layer_toggle_guard() {
+    Profile *active = profile_get_active(false);
+    for (uint8_t i = 0; i < LAYER_TOGGLE_GUARD_SLOTS; i++) {
+        if (layer_toggle_guard_offsets[i] < 0) continue;
+        Button *button = (Button*)((uint8_t*)active + layer_toggle_guard_offsets[i]);
+        if (!profile_button_is_held(button)) layer_toggle_guard_offsets[i] = -1;
+    }
 }
 
 Profile* profile_get_active(bool strict) {
@@ -764,9 +795,6 @@ void profile_init() {
     Actions actions_secondary = {0, 0, 0, 0};
     Actions actions_terciary = {GAMEPAD_HOME, PROC_HOME_GAMEPAD, PROC_IGNORE_LED_WARNINGS};
     home = Button_(PIN_HOME, DOUBLE|IMMEDIATE, actions, actions_secondary, actions_terciary);
-    #ifdef DEVICE_ALPAKKA_LITE
-        profile_scroll_buttons_init();
-    #endif
     // Profiles setup.
     for(uint8_t i=0; i<PROFILE_SLOTS; i++) {
         profiles[i] = Profile_();

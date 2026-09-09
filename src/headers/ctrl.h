@@ -14,6 +14,9 @@
 #define CTRL_STICK_FLICK_TIME_FACTOR 5
 #define CTRL_GYRO_RWS_FACTOR 0.05
 #define CTRL_GYRO_SMOOTHING_FACTOR 0.5  // Threshold step, in dps.
+// CtrlButton.sequence_delay wire byte -> ms, for the ButtonMode SEQUENCE
+// modifier's gap between its two clicks.
+#define CTRL_SEQUENCE_DELAY_FACTOR 10
 
 // Profile layers (custom Alpakka Lite extension). Every message that carries a
 // profile index (SECTION_GET / SECTION_SET / SECTION_SHARE, PROFILE_OVERWRITE,
@@ -172,7 +175,11 @@ typedef struct __packed _CtrlButton {
     uint8_t hint[14];
     uint8_t hint_secondary[14];
     uint8_t hint_terciary[14];
-    uint8_t _padding[3];
+    // ButtonMode SEQUENCE: delay before actions_secondary, in
+    // CTRL_SEQUENCE_DELAY_FACTOR steps. Carved from former padding, so
+    // profiles saved before this field existed read as 0 (no delay).
+    uint8_t sequence_delay;
+    uint8_t _padding[2];
 } CtrlButton;
 
 typedef struct __packed _CtrlRotary {

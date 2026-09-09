@@ -86,6 +86,36 @@ These two actions consume the last free index in the mouse range and the
 last free index in the procedure range respectively: no unused action index
 remains anywhere in the protocol's action enum after this.
 
+### Flick modifier (any NORMAL-mode button)
+Since the action enum has no room left for more dedicated "flick" actions
+(see above), applying the flick burst to an arbitrary bound action instead
+goes through the `mode` byte, not the action enum: `ButtonMode.FLICK` (`64`,
+in [button.h](/src/headers/button.h)) is a modifier bit on `NORMAL` mode,
+mirroring how `IMMEDIATE`/`LONG` modify `HOLD`. A `CtrlButton`/
+`CtrlExtraButton` mode byte of `NORMAL | FLICK` (`65`) makes
+`Button__handle_normal` fire that button's actions via the same
+`profile_scroll_flick` burst described above instead of a plain press, for
+whatever actions are bound — not limited to scroll. Only `NORMAL` mode
+checks this bit; the ctrl app only offers the "Flick" checkbox when a button
+has no HOLD/DOUBLE/STICKY modifiers set.
+
+### Sequence modifier (any NORMAL-mode button)
+`ButtonMode.SEQUENCE` (`128`, in [button.h](/src/headers/button.h)) is another
+modifier bit on `NORMAL` mode, for binding two clicks in a row with a gap
+between them (e.g. games that only register the second key if it arrives
+after the first has been processed). A `CtrlButton` mode byte of
+`NORMAL | SEQUENCE` (`129`) makes `Button__handle_normal`, on press, click
+`actions` (the primary action group), wait `sequence_delay`, then click
+`actions_secondary` (the same group HOLD uses for its long-press actions),
+instead of a plain press of `actions`. Like Flick, the whole sequence fires on
+the press edge and self-manages its own release timing; the physical release
+does nothing. `sequence_delay` is a `CtrlButton` field (in ctrl.h) in
+`CTRL_SEQUENCE_DELAY_FACTOR` (10 ms) steps, giving a 0-2550 ms range; it's
+carved from former padding, so profiles saved before this field existed read
+as 0 (no delay). Only `NORMAL` mode checks this bit; the ctrl app only offers
+the "Sequence" checkbox when a button has no HOLD/DOUBLE/STICKY/Flick
+modifiers set.
+
 ### Config index
 | Key                       | Index |
 | -                         | -     |
@@ -212,16 +242,25 @@ Section structs as defined in [ctrl.h](/src/headers/ctrl.h).
 The meta section (58 bytes) carries, after the 24-byte name and the
 control/version bytes, a `scroll_override` byte at offset 28: how the Alpakka
 Lite scroll buttons behave while this profile is active (0 = use the global
-`SCROLL_BUTTONS` config, 1 = single trigger, 2 = flick).
+`SCROLL_BUTTONS` config, 1 = single trigger, 2 = flick). **Currently inert**:
+this and the global `SCROLL_BUTTONS` config both governed the old dedicated
+stock behavior of the GP18/19 scroll switches, which no longer exists now
+that those switches (EL3/ER3) are `EXTRA_BUTTONS`-only, same as the other 5
+-- see that section below. Still readable/writable over the wire for
+backwards compatibility; still stored in profiles/config.
 
 The `EXTRA_BUTTONS` section (Alpakka Lite) holds the 7 physical modded
-buttons as 8-byte entries: mode byte (0 = inherit the stock behavior of the
-switch, otherwise ButtonMode bits), 4 action bytes, 3 reserved bytes. Entries
-per column run bottom to top physically: left column (dpad left, scroll
-down, dpad up, select 2 = EL4 to EL1), then right column (scroll up, dpad
-right, start 2 = ER3 to ER1). When an entry is active the physical switch
-fires its own actions and the stock section keeps working via Tegenaria
-passthrough only.
+buttons as 8-byte entries: mode byte (0 = unbound, does nothing; otherwise
+ButtonMode bits), 4 action bytes, 3 reserved bytes. Entries per column run
+bottom to top physically: left column (dpad left, scroll down, dpad up,
+select 2 = EL4 to EL1), then right column (scroll up, dpad right, start 2 =
+ER3 to ER1). Each switch does only what this section binds it to -- there is
+no fallback to the underlying stock section's own behavior for an unbound
+(mode 0) slot. Physical control of the shared pin belongs exclusively to the
+extra-button entry; the corresponding stock field (dpad_left/up, select_2,
+dpad_right, start_2) is always virtual-only, so it can still be driven by
+Tegenaria passthrough but never reads real hardware itself, regardless of
+whether the extra-button slot is bound.
 
 The `EXTRA_BUTTONS_AUX` section (Alpakka Lite) is the companion to
 `EXTRA_BUTTONS`: 8-byte entries in the same slot order, holding the
@@ -537,10 +576,10 @@ only the latest live state matters here.
 
 Direction: `Controller` -> `App`
 
-| Byte 0  | 1         | 2                | 3            | 4~15  | 16~17         | 18   | 19~26 |
-| -       | -         | -                | -            | -     | -             | -    | -     |
-| Version | Device Id | Message type     | Payload size | Payload | Payload     | Payload | Payload
-|         |           | PASSTHROUGH_STREAM | 23         | INPUT | OUTPUT BUTTONS 1 | OUTPUT BUTTONS 2 | OUTPUT STICKS
+| Byte 0  | 1         | 2                | 3            | 4~15  | 16~17         | 18   | 19~26 | 27 |
+| -       | -         | -                | -            | -     | -             | -    | -     | -  |
+| Version | Device Id | Message type     | Payload size | Payload | Payload     | Payload | Payload | Payload
+|         |           | PASSTHROUGH_STREAM | 24         | INPUT | OUTPUT BUTTONS 1 | OUTPUT BUTTONS 2 | OUTPUT STICKS | EXTRA BUTTONS
 
 - **INPUT** (12 bytes): `passthrough_input_t` (`src/headers/passthrough.h`)
   verbatim — the raw parsed state of the passthrough gamepad, before any
@@ -569,6 +608,18 @@ Direction: `Controller` -> `App`
   `virtual_x`/`virtual_y`, scaled by 32767 — the same ±32767 scale as
   INPUT's raw thumbstick axes, so the two halves plot directly against each
   other.
+- **EXTRA BUTTONS** (uint8, Alpakka Lite only — always 0 on other devices):
+  the live *physical* (hardware) state of the 7 modded switches, bit i =
+  `EXTRA_BUTTONS` section slot i (`docs/ctrl_protocol.md` Section data, and
+  `src/headers/ctrl.h`): bit 0 = EL4, bit 1 = EL3, bit 2 = EL2, bit 3 = EL1,
+  bit 4 = ER3, bit 5 = ER2, bit 6 = ER1, bit 7 unused. Unlike the INPUT/OUTPUT
+  halves this is not driven by the passthrough gamepad at all — these
+  switches sit next to the bumpers and are read directly off their GPIO/IO
+  expander pins (`profile_get_extra_buttons_physical()`, `src/profile.c`),
+  regardless of whether the `EXTRA_BUTTONS` slot is bound to anything. It is
+  included here purely for the app's passthrough tester page, so a tester
+  can see these switches too while probing a passthrough device, even
+  though they have nothing to do with passthrough.
 
 ## Quick calibration (`PROC_CALIBRATE_QUICK`)
 

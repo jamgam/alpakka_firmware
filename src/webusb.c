@@ -390,8 +390,9 @@ void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double 
 // Packet payload: 12 bytes, the raw passthrough_input_t verbatim (see
 // passthrough.h) -- the "input" half -- followed by the "output" half, 11
 // bytes: uint16 output buttons 1, uint8 output buttons 2, then int16 output
-// thumbstick lx/ly/rx/ry (same +-32767 scale as the input axes). All
-// little-endian.
+// thumbstick lx/ly/rx/ry (same +-32767 scale as the input axes), then 1 more
+// byte of extra (modded) button state, not part of either half since these
+// switches are not driven by the passthrough gamepad. All little-endian.
 //
 // Output buttons 1 mirrors passthrough_input_t.bits' first 16 bits
 // bit-for-bit (dpad_up/down/left/right, start, back, l3, r3, l1, r1, guide,
@@ -406,6 +407,13 @@ void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double 
 // (capture) duplicates output buttons 1's bit 11 (share): passthrough_report()
 // ORs capture and share into the same select_2 field before it reaches the
 // profile, so they cannot be told apart downstream of that point.
+//
+// Extra buttons byte (Alpakka Lite only, 0 elsewhere): bit i = physical
+// hardware state of extra switch i (EL4,EL3,EL2,EL1,ER3,ER2,ER1 -- see
+// profile_get_extra_buttons_physical() in profile.c), bit 7 unused. This is
+// the raw switch state regardless of its configured mode, so it stays
+// meaningful even when a switch is left in "inherit" mode and driven only
+// through the stock section above.
 static bool passthrough_stream_enabled = false;
 
 void webusb_set_passthrough_stream(bool enabled) {
@@ -423,7 +431,7 @@ void webusb_stream_passthrough(passthrough_input_t input, Profile *profile) {
         .protocol_flags = CTRL_FLAG_NONE,
         .device_id = ALPAKKA,
         .message_type = PASSTHROUGH_STREAM,
-        .len = 23,
+        .len = 24,
     };
     memcpy(ctrl.payload, &input, sizeof(passthrough_input_t));
     uint16_t out_btns_1 =
@@ -464,5 +472,6 @@ void webusb_stream_passthrough(passthrough_input_t input, Profile *profile) {
     memcpy(ctrl.payload + 17, &ly, 2);
     memcpy(ctrl.payload + 19, &rx, 2);
     memcpy(ctrl.payload + 21, &ry, 2);
+    ctrl.payload[23] = profile_get_extra_buttons_physical();
     webusb_transfer(ctrl);
 }

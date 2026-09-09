@@ -20,7 +20,7 @@ GPIO numbers (not physical Pico pin numbers).
 | 11   | `PIN_SPI_EXT_TX`    | SPI1 MOSI — IMU #1 |
 | 12   | `PIN_SPI_EXT_RX`    | SPI1 MISO — IMU #1 |
 | 13   | `PIN_SPI_CS1`       | IMU #1 chip select (routed to SPI1 by `GET_SPI_CHANNEL` in `bus.h`) |
-| 14   | `PIN_START_2`       | Microswitch: mode (also driven by passthrough) |
+| 14   | `PIN_START_2`       | Microswitch: mode (also driven by passthrough); shared with `EXTRA_BUTTONS` slot 6 (ER1) — see `docs/ctrl_protocol.md` Section data and the per-board section below |
 | 15   | `PIN_SELECT_2`      | Microswitch: share/capture (also driven by passthrough) |
 | 16   | `PIN_DPAD_UP`       | Microswitch: dpad up (also driven by passthrough) |
 | 17   | `PIN_DPAD_RIGHT`    | Microswitch: dpad right (also driven by passthrough) |
@@ -97,6 +97,20 @@ Caveats when wiring an RP2350-Zero with the pin map above:
   respectively — silicone domes replaced with physical microswitches,
   keyed off the same `_BOARDS_WAVESHARE_RP2350_ZERO_H` guard as the
   dpad-up remap, so `pico2` is unaffected and keeps them `PIN_VIRTUAL`.
+- **No dedicated "M"/mode microswitch**: the Zero board ships with nothing
+  wired to GPIO 14 by default. The pin itself (`PIN_START_2`) is *not*
+  `PIN_NONE`'d, though: it's shared with `EXTRA_BUTTONS` slot 6 (ER1, see
+  `docs/ctrl_protocol.md` Section data), and nulling the pin would also
+  null ER1 for anyone who wires that switch. Physical control of GPIO 14
+  always belongs to ER1's `EXTRA_BUTTONS` entry — the stock "M"/mode
+  section is unconditionally virtual-only now (see `profile.c`'s
+  `Profile__load_from_config`), never reading real hardware regardless of
+  whether ER1's slot is bound to anything, so an unbound (mode 0) switch
+  here just does nothing rather than falling back to stock "M" behavior.
+  Passthrough no longer forwards "M" at all either (see `gamepad.bits.mode`
+  in `passthrough.c` — a prior bit-position guess for decoding it from the
+  DS4 report didn't hold up against hardware capture), so there's no stock
+  M input left to leak through any path.
 - **Reserved for future IMUs**: GPIO 6 and 9 are free, front-edge GPIOs,
   left unused so a future 3rd/4th IMU's chip-select lines can go there
   instead of the rear pads — one CS pin per IMU, sharing SPI0/SPI1 with

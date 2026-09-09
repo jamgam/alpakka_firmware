@@ -81,12 +81,18 @@ extern ProfileReportSectionTimes profile_report_section_times;
 
 void profile_init();
 void profile_report_active();
-// Fire one scroll-wheel "flick" burst of the given actions (see profile.c).
-// Used both by the dedicated Alpakka Lite scroll switches and by the
-// bindable MOUSE_SCROLL_FLICK_UP/DOWN actions (see hid.c).
+// Fire one "flick" burst of the given actions (see profile.c): works on any
+// action array, not just scroll notches. Used by the dedicated Alpakka Lite
+// scroll switches, the bindable MOUSE_SCROLL_FLICK_UP/DOWN actions (see
+// hid.c), and any NORMAL-mode button bound with the ButtonMode FLICK bit
+// (see Button__handle_normal in button.c).
 void profile_scroll_flick(uint8_t *actions);
 void profile_reset_home_sleep(bool now);
 bool profile_get_home_active();
+// Packed bit i = physical (hardware) state of extra modded switch i (Alpakka
+// Lite only; 0 on other devices) -- see profile_get_extra_buttons_physical
+// in profile.c for the bit order and why it differs from Profile.extras[i].
+uint8_t profile_get_extra_buttons_physical();
 void profile_set_home(bool state);
 void profile_set_home_gamepad(bool state);
 void profile_set_home_virtual_press();

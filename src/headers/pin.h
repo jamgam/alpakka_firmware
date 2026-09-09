@@ -125,7 +125,19 @@ Pin numbers from 200 to 215 are IO Expander 2, from pin 0 to pin 15.
     #define PIN_L3 PIN_VIRTUAL
     #define PIN_L4 PIN_VIRTUAL
     #define PIN_START_1 PIN_VIRTUAL
-    #define PIN_START_2 14  // Physical microswitch; also driven by passthrough (mode).
+    // Physical microswitch; also driven by passthrough (mode). GPIO14 stays
+    // wired unconditionally (not PIN_NONE'd on the Zero board) because
+    // profile.c's extra_button_pins[] reuses this same macro for ER1 --
+    // nulling it here would also null ER1's pin regardless of that switch's
+    // configured mode, breaking it for modders who wire ER1 there. The
+    // Zero board ships with no dedicated "M" microswitch, so out of the box
+    // (EXTRA_BUTTONS slot 6 left at mode 0, "inherit stock behavior") this
+    // pin is simply unwired and reads idle; binding it to ER1 (any non-zero
+    // mode) hands the physical switch to ER1's own actions and drops the
+    // stock section to passthrough-only (see the extras loop below), which
+    // no longer forwards "M" either (see gamepad.bits.mode in
+    // passthrough.c) -- so there is no stock M path left to collide with.
+    #define PIN_START_2 14
     #ifdef _BOARDS_WAVESHARE_RP2350_ZERO_H
         // Face buttons: silicone domes replaced with physical microswitches.
         // GPIO 6 and 9 stay reserved for a future 3rd/4th IMU's chip-select

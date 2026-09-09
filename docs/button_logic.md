@@ -5,7 +5,7 @@ Button modes are defined for each button in the profile, and determine the behav
 
 | MODE | MODIFIERS |
 | - | - |
-| NORMAL | -
+| NORMAL | Flick, Sequence
 | HOLD | Immediate, Long
 | DOUBLE | Immediate
 | HOLD + DOUBLE | Immediate, Long
@@ -15,6 +15,10 @@ Button modes are defined for each button in the profile, and determine the behav
 When the physical button is pressed, the defined actions are engaged.
 
 When the physical button is released, the defined actions are disengaged.
+
+It is compatible with the "Flick" modifier (`ButtonMode.FLICK` on the wire), which fires the defined actions as a decelerating burst of presses (see `profile_scroll_flick` in profile.c) instead of a plain press held for the physical press duration. The whole burst fires on the press edge and self-manages its own release timing; the physical release does nothing (there is no "held" state to release). This is the same burst mechanism used by the Alpakka Lite scroll wheel switches and the bindable `MOUSE_SCROLL_FLICK_UP`/`MOUSE_SCROLL_FLICK_DOWN` actions (see `docs/ctrl_protocol.md`), generalized to any bound action, not just scroll notches. It shares that mechanism's `SCROLL_BUTTONS` notch-count/timing config. Not currently combinable with HOLD, DOUBLE, STICKY, or Sequence (the app only offers it for plain NORMAL buttons).
+
+It is also compatible with the "Sequence" modifier (`ButtonMode.SEQUENCE` on the wire), which on press clicks the defined "primary" actions, waits an adjustable delay, then clicks the "secondary" actions (the same action group HOLD uses for its long-press actions), instead of a plain press of the primary actions. Like Flick, the whole two-click sequence fires on the press edge and self-manages its own release timing; the physical release does nothing. Useful for binding two presses that must land in order with a gap between them (e.g. a game that only registers the second key if it arrives after the first has been processed). The delay is configured per button (`CtrlButton.sequence_delay` in ctrl.h, in 10ms steps, 0-2550ms). Not currently combinable with HOLD, DOUBLE, STICKY, or Flick (the app only offers it for plain NORMAL buttons).
 
 ### HOLD mode
 When the physical button is pressed for a short period (shorter than the specified threshold) and released, the defined "short" actions are engaged and immediately disengaged. The delay between the press and release is considered a tradeoff compromise (activation lag).

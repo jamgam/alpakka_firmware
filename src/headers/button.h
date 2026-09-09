@@ -17,6 +17,21 @@ typedef enum _ButtonMode {
     IMMEDIATE = 8,
     LONG = 16,
     STICKY = 32,
+    // Modifier for NORMAL mode: on press, fire the bound actions as a
+    // decelerating flick burst (see profile_scroll_flick) instead of a plain
+    // press/hold. Shares the SCROLL_BUTTONS notch/timing config. Only
+    // Button__handle_normal checks this bit; combining it with HOLD/DOUBLE/
+    // STICKY has no effect on firmware, and the ctrl app only exposes it for
+    // plain (NORMAL) buttons.
+    FLICK = 64,
+    // Modifier for NORMAL mode: on press, fire `actions` as a quick click,
+    // then after `Button.sequence_delay` (see CtrlButton.sequence_delay in
+    // ctrl.h) fire `actions_secondary` as a second quick click, instead of a
+    // plain press/hold of `actions`. Like FLICK, only Button__handle_normal
+    // checks this bit, it self-manages its own release timing (the physical
+    // release does nothing), and it's mutually exclusive with FLICK/HOLD/
+    // DOUBLE/STICKY in the ctrl app.
+    SEQUENCE = 128,
 } ButtonMode;
 
 typedef struct Button_struct Button;
@@ -34,6 +49,9 @@ struct Button_struct {
     Actions actions;
     Actions actions_secondary;
     Actions actions_terciary;
+    // ButtonMode SEQUENCE: delay before actions_secondary, in ms. Zero for
+    // buttons not built from a ctrl profile (see Button_from_ctrl).
+    uint16_t sequence_delay;
     bool state_primary;
     bool state_secondary;
     bool state_terciary;

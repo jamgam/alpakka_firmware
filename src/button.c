@@ -8,6 +8,7 @@
 #include "button.h"
 #include "config.h"
 #include "hid.h"
+#include "profile.h"
 #include "bus.h"
 #include "pin.h"
 #include "common.h"
@@ -58,7 +59,7 @@ bool Button__is_pressed(Button *self) {
 
 void Button__report(Button *self) {
     button_reporting = self;
-    if (self->mode == NORMAL) self->handle_normal(self);
+    if (self->mode & NORMAL) self->handle_normal(self);
     if ( (self->mode & HOLD) && !(self->mode & DOUBLE)) self->handle_hold(self);
     if (!(self->mode & HOLD) &&  (self->mode & DOUBLE)) self->handle_double(self);
     if ( (self->mode & HOLD) &&  (self->mode & DOUBLE)) self->handle_hold_double(self);
@@ -71,13 +72,28 @@ void Button__handle_normal(Button *self) {
     if (time_us_64() < debounce) return;
     bool pressed = self->is_pressed(self);
     if(pressed && !self->state_primary) {
-        hid_press_multiple(self->actions);
+        // FLICK/SEQUENCE fire their whole burst on the press edge and let it
+        // self-manage its own release timing, instead of a plain press that
+        // waits for the physical release.
+        if (self->mode & FLICK) {
+            profile_scroll_flick(self->actions);
+        } else if (self->mode & SEQUENCE) {
+            // SEQUENCE: click `actions`, then after sequence_delay, click
+            // actions_secondary. Both actions arrays live in the static
+            // profile/profile_layers arrays, so they outlive these alarms.
+            hid_press_multiple(self->actions);
+            hid_release_multiple_later(self->actions, 100);
+            hid_press_multiple_later(self->actions_secondary, self->sequence_delay);
+            hid_release_multiple_later(self->actions_secondary, self->sequence_delay + 100);
+        } else {
+            hid_press_multiple(self->actions);
+        }
         self->state_primary = true;
         self->press_timestamp = time_us_64();
         return;
     }
     if((!pressed) && self->state_primary) {
-        hid_release_multiple(self->actions);
+        if (!(self->mode & FLICK) && !(self->mode & SEQUENCE)) hid_release_multiple(self->actions);
         self->state_primary = false;
         return;
     }
@@ -300,6 +316,7 @@ Button Button_ (
     button.handle_sticky = Button__handle_sticky;
     button.pin = pin;
     button.mode = mode;
+    button.sequence_delay = 0;
     button.state_primary = false;
     button.state_secondary = false;
     button.state_terciary = false;
@@ -313,11 +330,13 @@ Button Button_ (
 
 // Alternative init.
 Button Button_from_ctrl(uint8_t pin, CtrlSection section) {
-    return Button_(
+    Button button = Button_(
         pin,
         section.button.mode,
         section.button.actions,
         section.button.actions_secondary,
         section.button.actions_terciary
     );
+    button.sequence_delay = section.button.sequence_delay * CTRL_SEQUENCE_DELAY_FACTOR;
+    return button;
 }

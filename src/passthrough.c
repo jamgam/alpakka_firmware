@@ -23,6 +23,17 @@ static volatile bool pause_requested = false;
 static volatile bool pause_request_ack = false;
 static uint32_t passthrough_core1_stack[2048 / sizeof(uint32_t)] __attribute__((aligned(8)));
 
+// Mounted DS4 HID device, so a pause/resume cycle (see passthrough_pause_loop)
+// can re-arm its report request: the in-flight request from before the pause
+// depends on an interrupt that was masked out for the whole pause window, so
+// it never completes on its own and nothing re-issues it (the only other
+// place that does is the report-received callback, which needs a completion
+// to fire in the first place). Both set (mount) and read (resume) happen on
+// core1, so no synchronization is needed.
+static bool ds4_mounted = false;
+static uint8_t ds4_dev_addr = 0;
+static uint8_t ds4_instance = 0;
+
 
 void __no_inline_not_in_flash_func(passthrough_pause_start)() {
     if (!core1_started) return;
@@ -90,6 +101,15 @@ void __no_inline_not_in_flash_func(passthrough_core1)() {
         if (pause_requested) {
             passthrough_pause_loop();
             info("PASSTHROUGH: resume\n");
+            // The report request pending before the pause depended on an
+            // interrupt masked out for the whole pause window (see
+            // ds4_mounted's comment above), so it never completes and
+            // nothing else re-issues it. Re-arm explicitly; this is a no-op
+            // if a request actually is still outstanding (tuh_hid_receive_report
+            // fails safely on an already-claimed endpoint), so it can't
+            // double-queue a transfer or add steady-state latency -- it only
+            // ever runs on this rare, already-latency-affecting path.
+            if (ds4_mounted) tuh_hid_receive_report(ds4_dev_addr, ds4_instance);
         }
         if (!host_failed) tuh_task();
     }
@@ -246,7 +266,10 @@ usbh_class_driver_t const* usbh_app_driver_get_cb(uint8_t* driver_count){
 // active with a stray X while another point carries a real button (e.g.
 // Back's own point sits far left of paddle L's, so a naive left/right split
 // misreads Back as paddle L). Capture fakes DS4's Share bit, unrelated to
-// the touchpad; "M" reuses the otherwise-unused L2-digital bit, inverted.
+// the touchpad. "M" has no known encoding here (a prior guess -- the
+// otherwise-unused L2-digital bit, inverted -- didn't hold on hardware
+// capture, stuck reading idle regardless of M state) so it is not decoded
+// from this report at all; see gamepad.bits.mode below.
 #define DS4_VID 0x054C
 #define DS4_PID 0x09CC
 #define DS4_PADDLE_L_X 455
@@ -294,10 +317,6 @@ static void ds4_report_parse(uint8_t const *r, uint16_t len) {
     gamepad.bits.l3    = (r[6] >> 6) & 1;
     gamepad.bits.r3    = (r[6] >> 7) & 1;
     bool ds4_share = (r[6] >> 4) & 1;  // Capture, see comment above.
-    // "M" has no standard DS4 bit; reuses the otherwise-unused L2-digital
-    // bit (L2 itself comes from the analog trigger, below), inverted:
-    // idle=1, M held=0.
-    bool m_pressed = !((r[6] >> 2) & 1);
 
     gamepad.bits.guide = r[7] & 1;  // PS button
     bool touchpad_click = (r[7] >> 1) & 1;
@@ -311,7 +330,13 @@ static void ds4_report_parse(uint8_t const *r, uint16_t len) {
     uint16_t touch1_x = ((r[41] & 0x0F) << 8) | r[40];
 
     gamepad.bits.share = false;  // No distinct output bit; folded into "capture" below.
-    gamepad.bits.mode = m_pressed;  // "M" -> start_2.
+    // "M" has no reliable DS4 report bit on this hardware: the previous
+    // L2-digital-bit reuse (idle=1, held=0) never actually moved on capture
+    // (stuck at idle regardless of M state), so instead of chasing where
+    // else it might be encoded, "M" is just not decoded from passthrough at
+    // all -- always reads as released, both on Zero (where it's PIN_NONE
+    // anyway) and elsewhere.
+    gamepad.bits.mode = false;
     gamepad.bits.back = touchpad_click;
     gamepad.bits.capture = ds4_share;
     gamepad.bits.paddle_l =
@@ -336,6 +361,9 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
     tuh_vid_pid_get(dev_addr, &vid, &pid);
     if (vid != DS4_VID || pid != DS4_PID) return;
     info("PASSTHROUGH: DS4 (Tegenaria) mounted addr=%02x instance=%d\n", dev_addr, instance);
+    ds4_mounted = true;
+    ds4_dev_addr = dev_addr;
+    ds4_instance = instance;
     if (!tuh_hid_receive_report(dev_addr, instance)) {
         error("  DS4 receive report request failed\n");
     }
@@ -343,6 +371,9 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
 
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance) {
     info("PASSTHROUGH: HID device unmounted addr=%02x instance=%d\n", dev_addr, instance);
+    if (ds4_mounted && dev_addr == ds4_dev_addr && instance == ds4_instance) {
+        ds4_mounted = false;
+    }
 }
 
 void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len) {
