@@ -23,6 +23,14 @@
     #define DEVICE_SYS_CLOCK  125000
 #endif
 
+// USB frame lock (config usb_sof_lock): Full Speed frames are 1 ms, so the
+// lock needs a 1000 Hz tick. The lead (how long before the next frame start a
+// tick begins) adapts to cover the time a tick takes to arm its report.
+#define USB_FRAME_US 1000
+#define SOF_LEAD_MARGIN_US 100
+#define SOF_LEAD_MIN_US 150
+#define SOF_LEAD_MAX_US 800
+
 typedef enum {
     WIRED,
     WIRELESS,
@@ -40,3 +48,5 @@ void loop_controller_init();
 void loop_dongle_init();
 void loop_llama_init();
 void loop_run();
+void loop_usb_sof(uint8_t rhport, uint32_t frame_count);
+void loop_set_sof_lock(bool enabled);

@@ -18,6 +18,7 @@
 #include "common.h"
 #include "logging.h"
 #include "power.h"
+#include "loop.h"
 
 // The NVM read/write paths transfer exactly NVM_CONFIG_SIZE bytes, so the
 // meaningful payload (everything before the padding) must fit within it.
@@ -239,7 +240,38 @@ void config_write_init() {
     config_cache.sens_touch_values[2] = -3;  // Auto preset 3.
     config_cache.sens_touch_values[3] = 120;  // 12.0
     config_cache.sens_touch_values[4] = 60;  // 6.0
+    config_cache.stick_mix_presets_header = NVM_CONTROL_BYTE;  // Empty presets.
     config_write();
+}
+
+// Start with empty stick mix presets if the config predates them, and empty
+// any preset slot still reading erased flash, which is what slots added by a
+// larger STICK_MIX_PRESETS read. Names are UTF-8, which never contains 0xFF.
+static void config_init_stick_mix_presets() {
+    if (config_cache.stick_mix_presets_header != NVM_CONTROL_BYTE) {
+        memset(config_cache.stick_mix_presets, 0, sizeof(config_cache.stick_mix_presets));
+        config_cache.stick_mix_presets_header = NVM_CONTROL_BYTE;
+        return;
+    }
+    for (uint8_t i = 0; i < STICK_MIX_PRESETS; i++) {
+        CtrlStickMixPreset *preset = &(config_cache.stick_mix_presets[i]);
+        if ((uint8_t)preset->name[0] == 0xFF) memset(preset, 0, sizeof(CtrlStickMixPreset));
+    }
+}
+
+// A stick mix preset, or NULL if the index is out of range.
+CtrlStickMixPreset* config_get_stick_mix_preset(uint8_t index) {
+    if (index >= STICK_MIX_PRESETS) return NULL;
+    return &(config_cache.stick_mix_presets[index]);
+}
+
+// Overwrite a stick mix preset from its wire bytes.
+void config_set_stick_mix_preset(uint8_t index, uint8_t *data) {
+    CtrlStickMixPreset *preset = config_get_stick_mix_preset(index);
+    if (preset == NULL) return;
+    memcpy(preset, data, sizeof(CtrlStickMixPreset));
+    config_cache_synced = false;
+    gyro_stick_mix_preset_reload();
 }
 
 void config_delete() {
@@ -279,6 +311,9 @@ void config_print() {
     info("  log_modes level=%i mask=%i\n", config_cache.log_level, config_cache.log_mask);
     info("  long_calibration=%i\n", config_cache.long_calibration);
     info("  swap_gyros=%i\n", config_cache.swap_gyros);
+    info("  imu_fusion=%i\n", config_cache.imu_fusion);
+    info("  usb_sof_lock=%i\n", config_cache.usb_sof_lock);
+    info("  usb_mouse_endpoint=%i\n", config_cache.usb_mouse_endpoint);
     info("  touch_invert_polarity=%i\n", config_cache.touch_invert_polarity);
     info("  offset_thumbstick_0 x=%.4f y=%.4f\n",
         config_cache.offset_ts_lx,
@@ -611,6 +646,51 @@ void config_set_swap_gyros(bool value) {
     imu_init();
 }
 
+// Applied live: the gyro ranges switch and a noise measurement starts (see
+// imu_set_fusion). Notifies the app when changed from the controller.
+void config_set_imu_fusion(uint8_t mode, bool notify_webusb) {
+    if (mode >= IMU_FUSION_COUNT) mode = IMU_FUSION_SPLIT;
+    info("Config: imu_fusion=%i\n", mode);
+    config_cache.imu_fusion = mode;
+    config_cache_synced = false;
+    imu_set_fusion(mode);
+    if (notify_webusb) webusb_set_pending_config_share(IMU_FUSION);
+}
+
+uint8_t config_get_imu_fusion() {
+    return config_cache.imu_fusion;
+}
+
+// Applied live by the main loop (see loop_set_sof_lock).
+void config_set_usb_sof_lock(uint8_t value) {
+    value = (value == 1);
+    info("Config: usb_sof_lock=%i\n", value);
+    config_cache.usb_sof_lock = value;
+    config_cache_synced = false;
+    loop_set_sof_lock(value);
+}
+
+uint8_t config_get_usb_sof_lock() {
+    return config_cache.usb_sof_lock;
+}
+
+// Changes the USB descriptors, so it is written right away and the controller
+// restarts (same path as a protocol change).
+void config_set_usb_mouse_endpoint(uint8_t value) {
+    value = (value == 1);
+    if (value == config_cache.usb_mouse_endpoint) return;
+    info("Config: usb_mouse_endpoint=%i (restarting)\n", value);
+    config_cache.usb_mouse_endpoint = value;
+    config_write();
+    #ifdef DEVICE_IS_ALPAKKA
+        profile_notify_protocol_changed(config_cache.protocol);
+    #endif
+}
+
+uint8_t config_get_usb_mouse_endpoint() {
+    return config_cache.usb_mouse_endpoint;
+}
+
 void config_set_touch_invert_polarity(bool value) {
     info("Config: touch_invert_polarity=%i\n", value);
     config_cache.touch_invert_polarity = value;
@@ -823,6 +903,10 @@ void config_init() {
         warn("NVM config not found or incompatible, writing default instead\n");
         config_write_init();
     }
+    config_init_stick_mix_presets();
+    if (config_cache.imu_fusion >= IMU_FUSION_COUNT) config_cache.imu_fusion = IMU_FUSION_SPLIT;
+    if (config_cache.usb_sof_lock > 1) config_cache.usb_sof_lock = 0;
+    if (config_cache.usb_mouse_endpoint > 1) config_cache.usb_mouse_endpoint = 0;
     #ifdef DEVICE_IS_ALPAKKA
         config_init_profiles_from_nvm();
         config_print();

@@ -98,15 +98,20 @@ uint8_t touch_get_elapsed() {
 }
 
 // Take as many samples as possible within the available time (timeout).
+// A sample often measures 0 us when the code runs fast (from RAM), so the
+// sum alone could take hundreds of samples to reach the timeout, or never
+// reach it: the sample count is 32-bit, and wall time is capped too.
 float touch_get_elapsed_multisample() {
+    uint32_t start = time_us_32();
     float total = 0;
     float expected_next = 0;
-    uint8_t samples = 0;
+    uint32_t samples = 0;
     while (expected_next < TOUCH_TIMEOUT) {
         uint8_t elapsed = touch_get_elapsed();
         total += elapsed;
         expected_next = total + elapsed;
         samples++;
+        if ((time_us_32() - start) >= TOUCH_MULTISAMPLE_MAX_US) break;
     }
     return total / samples;
 }

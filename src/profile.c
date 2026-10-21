@@ -185,11 +185,8 @@ uint8_t profile_get_extra_buttons_physical() {
 }
 #endif
 
-ProfileReportSectionTimes profile_report_section_times;
-
 void Profile__report(Profile *self) {
     if (!enabled_all) return;
-    uint32_t t = time_us_32();
     bus_i2c_io_cache_update();
     home.report(&home);
     if (enabled_abxy) {
@@ -213,25 +210,17 @@ void Profile__report(Profile *self) {
     self->l4.report(&self->l4);
     self->r4.report(&self->r4);
     self->rotary.report(&self->rotary);
-    profile_report_section_times.buttons = time_us_32() - t;
-    t = time_us_32();
     self->left_thumbstick.report(&self->left_thumbstick);
     #if defined DEVICE_ALPAKKA_V0
         self->dhat.report(&self->dhat);
     #elif defined DEVICE_ALPAKKA_V1 || DEVICE_ALPAKKA_LITE
         self->right_thumbstick.report(&self->right_thumbstick);
     #endif
-    profile_report_section_times.thumbsticks = time_us_32() - t;
-    t = time_us_32();
     self->gyro.report(&self->gyro);
-    profile_report_section_times.gyro = time_us_32() - t;
-    profile_report_section_times.extras = 0;
     #ifdef DEVICE_ALPAKKA_LITE
-        t = time_us_32();
         for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
             self->extras[i].report(&self->extras[i]);
         }
-        profile_report_section_times.extras = time_us_32() - t;
     #endif
 }
 
@@ -297,7 +286,7 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
     // hardware itself. The mode byte carries ButtonMode bits and the
     // hold/double action groups live in the companion
     // SECTION_EXTRA_BUTTONS_AUX section, so the extras support the full
-    // regular button behaviors (hold, double, long, sticky).
+    // regular button behaviors (hold, double, long, sticky, flick, sequence).
     CtrlExtraButtons extras = profile->sections[SECTION_EXTRA_BUTTONS].extra_buttons;
     CtrlExtraButtonsAux extras_aux = profile->sections[SECTION_EXTRA_BUTTONS_AUX].extra_buttons_aux;
     for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
@@ -306,6 +295,9 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         self->extras[i] = Button_(
             extra_button_pins[i], extra.mode, extra.actions,
             aux.actions_secondary, aux.actions_terciary);
+        self->extras[i].sequence_delay = extra.sequence_delay * CTRL_SEQUENCE_DELAY_FACTOR;
+        self->extras[i].turn_angle = extra.turn_angle;
+        self->extras[i].turn_time = extra.turn_time * CTRL_TURN_TIME_FACTOR;
     }
     self->dpad_left.pin  = PIN_VIRTUAL;
     self->dpad_up.pin    = PIN_VIRTUAL;
@@ -362,6 +354,9 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         (ctrl_gyro.rws_counts_per_360[2] << 16) |
         ((uint32_t)ctrl_gyro.rws_counts_per_360[3] << 24);
     bool rws = ctrl_gyro.rws_enabled && rws_counts_per_360 > 0;
+    // MOUSE_TURN_LEFT/RIGHT buttons share the game's counts per 360 degrees,
+    // whether or not gyro RWS itself is enabled.
+    self->turn_counts_per_degree = rws_counts_per_360 / 360.0f;
     float sens_x = (ctrl_gyro_x.sens ?: 100.0f) / 100.0f;
     float sens_y = (ctrl_gyro_y.sens ?: 100.0f) / 100.0f;
     // Gamepad axis output keeps the plain sens percent, since RWS is defined
@@ -400,6 +395,54 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
         (ctrl_gyro_z.sens ?: 100.0f) / 100.0f,
         (ctrl_gyro_z.sens ?: 100.0f) / 100.0f
     );
+    // Gyro-to-stick by RWS: with the game's turn speed at full deflection,
+    // X/Y gamepad axis output uses the same RWS as the mouse output instead
+    // of the sens percent. Needs RWS enabled, but not counts per 360.
+    uint16_t turn_x = ctrl_gyro.stick_turn_speed_x[0] | (ctrl_gyro.stick_turn_speed_x[1] << 8);
+    uint16_t turn_y = ctrl_gyro.stick_turn_speed_y[0] | (ctrl_gyro.stick_turn_speed_y[1] << 8);
+    uint16_t boost_x = ctrl_gyro.stick_boost_x[0] | (ctrl_gyro.stick_boost_x[1] << 8);
+    uint16_t boost_y = ctrl_gyro.stick_boost_y[0] | (ctrl_gyro.stick_boost_y[1] << 8);
+    bool stick_rws = ctrl_gyro.rws_enabled;
+    self->gyro.config_stick_turn(
+        &(self->gyro),
+        (GyroStickAxis){
+            .rws = ctrl_gyro.rws_x * CTRL_GYRO_RWS_FACTOR,
+            .turn_dps = stick_rws && ctrl_gyro.rws_x ? turn_x : 0,
+            .boost_dps = boost_x,
+        },
+        (GyroStickAxis){
+            .rws = ctrl_gyro.rws_y * CTRL_GYRO_RWS_FACTOR,
+            .turn_dps = stick_rws && ctrl_gyro.rws_y ? turn_y : 0,
+            .boost_dps = boost_y,
+        },
+        (GyroStickConfig){
+            .catchup = ctrl_gyro.stick_catchup,
+            .catchup_disengaged = ctrl_gyro.stick_catchup_disengaged,
+            .curve = ctrl_gyro.stick_curve ?
+                ctrl_gyro.stick_curve * CTRL_GYRO_STICK_CURVE_FACTOR : 1,
+            .boost_delay_s = ctrl_gyro.stick_boost_delay * CTRL_GYRO_STICK_BOOST_TIME_FACTOR / 1000.0,
+            .boost_ramp_s = ctrl_gyro.stick_boost_ramp * CTRL_GYRO_STICK_BOOST_TIME_FACTOR / 1000.0,
+        }
+    );
+    self->gyro.config_vdamp(
+        &(self->gyro),
+        ctrl_gyro.vdamp_strength / 100.0,
+        ctrl_gyro.vdamp_start * CTRL_GYRO_VDAMP_START_FACTOR
+    );
+    #ifdef DEVICE_ALPAKKA_LITE
+    // Stick mix, triggered by one of the extra buttons (1-based slot).
+    uint8_t mix_slot = ctrl_gyro.stick_mix_button;
+    if (mix_slot >= 1 && mix_slot <= EXTRA_BUTTONS_COUNT) {
+        self->gyro.config_stick_mix(
+            &(self->gyro),
+            (GyroStickMix){
+                .pin = extra_button_pins[mix_slot - 1],
+                .x = gyro_stick_mix_axis_from_ctrl(ctrl_gyro.stick_mix_x),
+                .y = gyro_stick_mix_axis_from_ctrl(ctrl_gyro.stick_mix_y),
+            }
+        );
+    }
+    #endif
 }
 
 Profile Profile_ () {
@@ -407,6 +450,7 @@ Profile Profile_ () {
     profile.report = Profile__report;
     profile.reset = Profile__reset;
     profile.load_from_config = Profile__load_from_config;
+    profile.turn_counts_per_degree = 0;
     return profile;
 }
 
@@ -514,6 +558,7 @@ void profile_report_active() {
     Profile* profile = profile_get_active(false);
     profile_reported_inputs = false;
     profile->report(profile);
+    hid_turn_report(profile->turn_counts_per_degree);
     profile_check_home_sleep();
 }
 
@@ -595,6 +640,9 @@ void profile_set_active(uint8_t index) {
     if (index != profile_active_index) {
         info("Profile: Profile %i\n", index);
         profile_active_index = index;
+        // Stick mix presets override the profile's own stick mix, so a new
+        // profile starts from its own.
+        gyro_stick_mix_preset_clear();
         // A layer is a property of the profile it belongs to, so switching
         // profiles always lands on the new profile's base layer.
         profile_active_layer = 0;

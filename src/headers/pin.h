@@ -82,8 +82,15 @@ Pin numbers from 200 to 215 are IO Expander 2, from pin 0 to pin 15.
     #define PIN_LED_RIGHT PIN_NONE
     #define PIN_TOUCH_OUT 8
     #define PIN_TOUCH_IN 7
-    #define PIN_ROTARY_B PIN_NONE
-    #define PIN_ROTARY_A PIN_NONE
+    #ifdef _BOARDS_WAVESHARE_RP2350_ZERO_H
+        // No free GPIOs on the Zero (26/27 are face buttons there).
+        #define PIN_ROTARY_B PIN_NONE
+        #define PIN_ROTARY_A PIN_NONE
+    #else
+        // Mouse-wheel encoder: A/B outer pins here, common pin to GND.
+        #define PIN_ROTARY_A 26
+        #define PIN_ROTARY_B 27
+    #endif
     // SPI config.
     #define PIN_SPI_CK 2
     #define PIN_SPI_TX 3

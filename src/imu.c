@@ -7,7 +7,9 @@
 #include <math.h>
 #include <pico/stdlib.h>
 #include "imu.h"
+#include "button.h"
 #include "config.h"
+#include "gyro.h"
 #include "common.h"
 #include "pin.h"
 #include "bus.h"
@@ -30,6 +32,41 @@ float offset_accel_0_z;
 float offset_accel_1_x;
 float offset_accel_1_y;
 float offset_accel_1_z;
+static uint8_t fusion = IMU_FUSION_SPLIT;
+
+const char* imu_fusion_name(uint8_t mode) {
+    if (mode == IMU_FUSION_AVG_500) return "avg 500dps";
+    if (mode == IMU_FUSION_AVG_1000) return "avg 1000dps";
+    if (mode == IMU_FUSION_AVG_2000) return "avg 2000dps";
+    return "split 500/125dps";
+}
+
+static Vector imu_vector_scale(Vector v, float factor) {
+    return (Vector){v.x * factor, v.y * factor, v.z * factor};
+}
+
+// Full scale range in dps that a fusion mode sets on a chip (by role: IMU0 or IMU1).
+static uint16_t imu_fusion_range(uint8_t mode, uint8_t cs) {
+    if (mode == IMU_FUSION_AVG_500) return 500;
+    if (mode == IMU_FUSION_AVG_1000) return 1000;
+    if (mode == IMU_FUSION_AVG_2000) return 2000;
+    return (cs == IMU0) ? 500 : 125;
+}
+
+// Gyro config register value for a full scale range.
+static uint8_t imu_gyro_conf(uint16_t range) {
+    #ifdef DEVICE_HAS_LSM6DSV
+        if (range == 125) return IMU_CTRL6_G_125;
+        if (range == 1000) return IMU_CTRL6_G_1000;
+        if (range == 2000) return IMU_CTRL6_G_2000;
+        return IMU_CTRL6_G_500;
+    #else
+        if (range == 125) return IMU_CTRL2_G_125;
+        if (range == 1000) return IMU_CTRL2_G_1000;
+        if (range == 2000) return IMU_CTRL2_G_2000;
+        return IMU_CTRL2_G_500;
+    #endif
+}
 
 void imu_channel_select() {
     Config *config = config_read();
@@ -75,13 +112,29 @@ void imu_init_single(uint8_t cs, uint8_t gyro_conf) {
 void imu_init() {
     info("INIT: IMU\n");
     imu_channel_select();
+    fusion = config_get_imu_fusion();
+    info("  IMU fusion=%i (%s)\n", fusion, imu_fusion_name(fusion));
     imu_load_calibration();
+    imu_init_single(IMU0, imu_gyro_conf(imu_fusion_range(fusion, IMU0)));
+    imu_init_single(IMU1, imu_gyro_conf(imu_fusion_range(fusion, IMU1)));
+}
+
+// Switch both chips to the ranges of a mode, discarding the samples taken
+// while they settle.
+static void imu_apply_ranges(uint8_t mode) {
+    const uint8_t cs[2] = {IMU0, IMU1};
+    for(uint8_t i=0; i<2; i++) {
+        uint8_t conf = imu_gyro_conf(imu_fusion_range(mode, cs[i]));
+        #ifdef DEVICE_HAS_LSM6DSV
+            bus_spi_write(cs[i], IMU_CTRL6_G, conf);
+        #else
+            bus_spi_write(cs[i], IMU_CTRL2_G, conf);
+        #endif
+    }
+    sleep_ms(IMU_RANGE_SETTLE_MS);
     #ifdef DEVICE_HAS_LSM6DSV
-        imu_init_single(IMU0, IMU_CTRL6_G_500);
-        imu_init_single(IMU1, IMU_CTRL6_G_125);
-    #else
-        imu_init_single(IMU0, IMU_CTRL2_G_500);
-        imu_init_single(IMU1, IMU_CTRL2_G_125);
+        imu_fifo_flush(IMU0);
+        imu_fifo_flush(IMU1);
     #endif
 }
 
@@ -163,35 +216,27 @@ Vector imu_read_accel_bits(uint8_t cs) {
     };
 }
 
-uint32_t imu_debug_fifo_spi_us[2];
-uint16_t imu_debug_fifo_count[2];
-
 #ifdef DEVICE_HAS_LSM6DSV
 // Read and average every unread gyro sample batched in the FIFO since the
 // previous tick (~8 samples at 7.68 kHz ODR and 1 kHz tick).
 Vector imu_read_gyro_fifo(uint8_t cs) {
-    uint8_t slot = (cs == IMU0) ? 0 : 1;
-    uint32_t spi_t = time_us_32();
     // Unread record count (9 bits across both status registers).
     uint8_t status[2];
     bus_spi_read(cs, IMU_READ | IMU_FIFO_STATUS1, status, 2);
     uint16_t count = status[0] | ((status[1] & 0b1) << 8);
-    imu_debug_fifo_count[slot] = count;
     if (count == 0) {
-        imu_debug_fifo_spi_us[slot] = time_us_32() - spi_t;
         return imu_read_gyro_bits(cs);
     }
-    if (count > IMU_FIFO_MAX_RECORDS) {
-        // Stale backlog (stalled tick): discard it and take a fresh sample.
+    if (count > IMU_FIFO_STALE_RECORDS) {
+        // Stale backlog (stalled tick, or the gyro was disengaged): discard it
+        // and take a fresh sample.
         imu_fifo_flush(cs);
-        imu_debug_fifo_spi_us[slot] = time_us_32() - spi_t;
         return imu_read_gyro_bits(cs);
     }
     // Each record is a tag byte followed by 6 data bytes; the read address
     // rolls back to the tag register automatically during burst reads.
     uint8_t buf[IMU_FIFO_MAX_RECORDS * 7];
     bus_spi_read(cs, IMU_READ | IMU_FIFO_DATA_OUT_TAG, buf, count * 7);
-    imu_debug_fifo_spi_us[slot] = time_us_32() - spi_t;
     float x = 0;
     float y = 0;
     float z = 0;
@@ -225,6 +270,73 @@ Vector imu_read_gyro_burst(uint8_t cs, uint8_t samples) {
     return (Vector){x, y, z};
 }
 
+// Noise measurement started by a mode change: mean and standard deviation per
+// axis of the fused output and of each chip alone, over a window with the
+// controller at rest. Logged once, in dps, to compare modes objectively.
+static bool noise_active = false;
+static uint32_t noise_start = 0;
+static uint32_t noise_samples = 0;
+static uint32_t noise_window_start = 0;  // First sample of the current run.
+static uint32_t noise_last = 0;  // Last sample.
+static double noise_sum[3][3];  // [fused, IMU0, IMU1][axis], 500 dps units.
+static double noise_sum_sq[3][3];
+
+static void imu_noise_start() {
+    noise_active = true;
+    noise_start = time_us_32() + IMU_NOISE_SETTLE_US;
+    noise_samples = 0;
+    memset(noise_sum, 0, sizeof(noise_sum));
+    memset(noise_sum_sq, 0, sizeof(noise_sum_sq));
+}
+
+// The gyro is only read while it is engaged (eg touching the touch surface),
+// so the window only counts time with continuous samples: a gap (gyro
+// disengaged) starts the window over.
+static void imu_noise_sample(Vector fused, Vector gyro0, Vector gyro1) {
+    uint32_t now = time_us_32();
+    if ((int32_t)(now - noise_start) < 0) return;  // Still settling.
+    if (noise_samples && (now - noise_last) > IMU_NOISE_GAP_US) {
+        noise_samples = 0;
+        memset(noise_sum, 0, sizeof(noise_sum));
+        memset(noise_sum_sq, 0, sizeof(noise_sum_sq));
+    }
+    if (noise_samples == 0) noise_window_start = now;
+    noise_last = now;
+    Vector series[3] = {fused, gyro0, gyro1};
+    for(uint8_t i=0; i<3; i++) {
+        double v[3] = {series[i].x, series[i].y, series[i].z};
+        for(uint8_t j=0; j<3; j++) {
+            noise_sum[i][j] += v[j];
+            noise_sum_sq[i][j] += v[j] * v[j];
+        }
+    }
+    noise_samples++;
+    if ((now - noise_window_start) < IMU_NOISE_WINDOW_US) return;
+    noise_active = false;
+    double mean[3][3];
+    double std[3][3];
+    double std_max = 0;
+    for(uint8_t i=0; i<3; i++) {
+        for(uint8_t j=0; j<3; j++) {
+            mean[i][j] = noise_sum[i][j] / noise_samples;
+            double var = (noise_sum_sq[i][j] / noise_samples) - (mean[i][j] * mean[i][j]);
+            std[i][j] = sqrt(var > 0 ? var : 0) / GYRO_RAW_PER_DPS;
+            mean[i][j] /= GYRO_RAW_PER_DPS;
+        }
+        if (std[0][i] > std_max) std_max = std[0][i];
+    }
+    if (std_max > IMU_NOISE_MAX_DPS) {
+        warn("IMU: noise not measured, the controller was moving (set the fusion mode again to retry)\n");
+        return;
+    }
+    info("IMU: noise fusion=%i (%s), %lu samples, std dev in dps\n",
+        fusion, imu_fusion_name(fusion), (unsigned long)noise_samples);
+    info("  fused x=%.4f y=%.4f z=%.4f (mean %.3f %.3f %.3f)\n",
+        std[0][0], std[0][1], std[0][2], mean[0][0], mean[0][1], mean[0][2]);
+    info("  imu0  x=%.4f y=%.4f z=%.4f\n", std[1][0], std[1][1], std[1][2]);
+    info("  imu1  x=%.4f y=%.4f z=%.4f\n", std[2][0], std[2][1], std[2][2]);
+}
+
 Vector imu_read_gyro() {
     #ifdef DEVICE_HAS_LSM6DSV
         Vector gyro0 = imu_read_gyro_fifo(IMU0);
@@ -233,6 +345,19 @@ Vector imu_read_gyro() {
         Vector gyro0 = imu_read_gyro_burst(IMU0, CFG_IMU_TICK_SAMPLES/8*1);
         Vector gyro1 = imu_read_gyro_burst(IMU1, CFG_IMU_TICK_SAMPLES/8*7);
     #endif
+    // Output is in 500 dps raw units in every mode.
+    if (fusion != IMU_FUSION_SPLIT) {
+        float scale = imu_fusion_range(fusion, IMU0) / 500.0;
+        gyro0 = imu_vector_scale(gyro0, scale);
+        gyro1 = imu_vector_scale(gyro1, scale);
+        Vector fused = {
+            (gyro0.x + gyro1.x) / 2,
+            (gyro0.y + gyro1.y) / 2,
+            (gyro0.z + gyro1.z) / 2,
+        };
+        if (noise_active) imu_noise_sample(fused, gyro0, gyro1);
+        return fused;
+    }
     // fabsf, not abs: these are floats, and the integer abs() truncates them
     // (and would discard everything below one raw unit).
     float mag_x = fabsf(gyro1.x);
@@ -243,7 +368,9 @@ Vector imu_read_gyro() {
     float x = (gyro0.x * weight_0) + (gyro1.x * weight_1 / 4);
     float y = (gyro0.y * weight_0) + (gyro1.y * weight_1 / 4);
     float z = (gyro0.z * weight_0) + (gyro1.z * weight_1 / 4);
-    return (Vector){x, y, z};
+    Vector fused = {x, y, z};
+    if (noise_active) imu_noise_sample(fused, gyro0, imu_vector_scale(gyro1, 0.25));
+    return fused;
 }
 
 Vector imu_read_accel() {
@@ -571,6 +698,16 @@ void imu_load_calibration() {
     offset_gyro_1_x = config->offset_gyro_1_x - (config->offset_gyro_user_x * GYRO_USER_OFFSET_FACTOR);
     offset_gyro_1_y = config->offset_gyro_1_y - (config->offset_gyro_user_y * GYRO_USER_OFFSET_FACTOR);
     offset_gyro_1_z = config->offset_gyro_1_z - (config->offset_gyro_user_z * GYRO_USER_OFFSET_FACTOR);
+    // Stored gyro offsets are in SPLIT mode raw units (see imu_calibrate);
+    // rescale them to the units of the active ranges.
+    float scale_0 = imu_fusion_range(IMU_FUSION_SPLIT, PIN_SPI_CS0) / (float)imu_fusion_range(fusion, PIN_SPI_CS0);
+    float scale_1 = imu_fusion_range(IMU_FUSION_SPLIT, PIN_SPI_CS1) / (float)imu_fusion_range(fusion, PIN_SPI_CS1);
+    offset_gyro_0_x *= scale_0;
+    offset_gyro_0_y *= scale_0;
+    offset_gyro_0_z *= scale_0;
+    offset_gyro_1_x *= scale_1;
+    offset_gyro_1_y *= scale_1;
+    offset_gyro_1_z *= scale_1;
     offset_accel_0_x = config->offset_accel_0_x;
     offset_accel_0_y = config->offset_accel_0_y;
     offset_accel_0_z = config->offset_accel_0_z;
@@ -702,7 +839,7 @@ static bool imu_calibrate_quick_window(Vector gyro[2], Vector accel[2]) {
     return true;
 }
 
-bool imu_calibrate_quick() {
+static bool imu_calibrate_quick_split() {
     const uint8_t cs[2] = {PIN_SPI_CS0, PIN_SPI_CS1};
     info("IMU: quick calibration\n");
     // Everything below is judged relative to the stored full calibration, so
@@ -832,7 +969,7 @@ bool imu_calibrate_quick() {
     return true;
 }
 
-void imu_calibrate() {
+static void imu_calibrate_split() {
     config_set_gyro_user_offset(0, 0, 0);
     imu_reset_calibration();
     // Gyro bias in chip frame (also feeds the alignment fit).
@@ -919,4 +1056,30 @@ void imu_calibrate() {
         imu_fifo_flush(PIN_SPI_CS0);
         imu_fifo_flush(PIN_SPI_CS1);
     #endif
+}
+
+// Calibration thresholds and stored offsets are in SPLIT mode units, so both
+// calibrations run with the chips at the SPLIT ranges whatever mode is active.
+void imu_calibrate() {
+    imu_apply_ranges(IMU_FUSION_SPLIT);
+    imu_calibrate_split();
+    imu_apply_ranges(fusion);
+    imu_load_calibration();
+}
+
+bool imu_calibrate_quick() {
+    imu_apply_ranges(IMU_FUSION_SPLIT);
+    bool done = imu_calibrate_quick_split();
+    imu_apply_ranges(fusion);
+    imu_load_calibration();
+    return done;
+}
+
+void imu_set_fusion(uint8_t mode) {
+    if (mode >= IMU_FUSION_COUNT) mode = IMU_FUSION_SPLIT;
+    fusion = mode;
+    info("IMU: fusion=%i (%s), engage the gyro and keep the controller still to measure noise\n", mode, imu_fusion_name(mode));
+    imu_apply_ranges(mode);
+    imu_load_calibration();
+    imu_noise_start();
 }

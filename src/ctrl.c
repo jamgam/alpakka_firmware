@@ -106,6 +106,15 @@ void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[6]) {
     else if (key == SCROLL_BUTTONS) {
         config_set_scroll(preset, values[0], values[1], values[2]);
     }
+    else if (key == IMU_FUSION) {
+        config_set_imu_fusion(preset, false);
+    }
+    else if (key == USB_SOF_LOCK) {
+        config_set_usb_sof_lock(preset);
+    }
+    else if (key == USB_MOUSE_ENDPOINT) {
+        config_set_usb_mouse_endpoint(preset);
+    }
 }
 
 Ctrl ctrl_config_share(uint8_t index) {
@@ -161,6 +170,15 @@ Ctrl ctrl_config_share(uint8_t index) {
     else if (index == THUMBSTICK_SMOOTH_SAMPLES) {
         ctrl.payload[1] = config->thumbstick_smooth_samples;
     }
+    else if (index == IMU_FUSION) {
+        ctrl.payload[1] = config->imu_fusion;
+    }
+    else if (index == USB_SOF_LOCK) {
+        ctrl.payload[1] = config->usb_sof_lock;
+    }
+    else if (index == USB_MOUSE_ENDPOINT) {
+        ctrl.payload[1] = config->usb_mouse_endpoint;
+    }
     else if (index == GYRO_ACCEL_CURVE) {
         ctrl.len = 8;
         ctrl.payload[1] = config_get_gyro_accel_mode();
@@ -178,6 +196,11 @@ Ctrl ctrl_config_share(uint8_t index) {
             profile_get_active_layer()
         );
     }
+    else if (index == STICK_MIX_PRESET_ACTIVE) {
+        // Share-only: the stick mix preset in use, 1-based (0 = the
+        // profile's own stick mix). Pushed unsolicited whenever it changes.
+        ctrl.payload[1] = gyro_stick_mix_preset_get() + 1;
+    }
     else if (index == PROFILE_LAYERS) {
         // Share-only: how many layers this build stores per profile, so the
         // app can render exactly that many layer tabs.
@@ -191,6 +214,20 @@ Ctrl ctrl_config_share(uint8_t index) {
         ctrl.payload[3] = config_get_scroll_flick_min_ms();
         ctrl.payload[4] = config_get_scroll_flick_max_ms();
     }
+    return ctrl;
+}
+
+// One global stick mix preset: index, then the CtrlStickMixPreset bytes.
+Ctrl ctrl_stick_mix_preset_share(uint8_t index) {
+    Ctrl ctrl = {
+        .protocol_flags = CTRL_FLAG_NONE,
+        .device_id = ALPAKKA,
+        .message_type = STICK_MIX_PRESET_SHARE,
+        .len = 1 + sizeof(CtrlStickMixPreset)
+    };
+    ctrl.payload[0] = index;
+    CtrlStickMixPreset *preset = config_get_stick_mix_preset(index);
+    if (preset != NULL) memcpy(&ctrl.payload[1], preset, sizeof(CtrlStickMixPreset));
     return ctrl;
 }
 

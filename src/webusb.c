@@ -11,6 +11,7 @@
 #include "config.h"
 #include "profile.h"
 #include "hid.h"
+#include "rotary.h"
 #include "tusb_config.h"
 #include "common.h"
 #include "logging.h"
@@ -25,10 +26,16 @@ bool webusb_timedout = false;
 
 static bool webusb_pending_empty = false;
 static bool webusb_pending_status_share = false;
-static uint8_t webusb_pending_config_share = 0;
+// Config shares waiting to be sent, one bit per Ctrl_cfg_type. A bitmask
+// rather than a single index, so a CONFIG_GET answer and an unsolicited push
+// (ACTIVE_PROFILE, STICK_MIX_PRESET_ACTIVE...), or two quick CONFIG_GETs, do
+// not overwrite each other: every pending key is sent, lowest first.
+static uint32_t webusb_pending_config_shares = 0;
 static uint8_t webusb_pending_profile_share = 0;
 static uint8_t webusb_pending_section_share = 0;
 static uint8_t webusb_pending_gyro_record_marker = 0;  // GYRO_RECORD_MARKER_* or 0.
+// Stick mix preset to share, as index + 1 (0 = none).
+static uint8_t webusb_pending_stick_mix_preset_share = 0;
 static uint32_t gyro_record_deadline = 0;  // time_us_32 to auto-stop, 0 = no timed recording.
 
 void webusb_flush_force() {
@@ -86,10 +93,11 @@ bool webusb_flush() {
     if (
         webusb_ptr_in == 0 &&
         !webusb_pending_status_share &&
-        !webusb_pending_config_share &&
+        !webusb_pending_config_shares &&
         !webusb_pending_profile_share &&
         !webusb_pending_section_share &&
-        !webusb_pending_gyro_record_marker
+        !webusb_pending_gyro_record_marker &&
+        !webusb_pending_stick_mix_preset_share
     ) {
         return true;
     }
@@ -105,10 +113,11 @@ bool webusb_flush() {
         ctrl = ctrl_status_share();
         bool sent = webusb_transfer(ctrl);
         if (sent) webusb_pending_status_share = false;
-    } else if (webusb_pending_config_share) {
-        ctrl = ctrl_config_share(webusb_pending_config_share);
+    } else if (webusb_pending_config_shares) {
+        uint8_t index = __builtin_ctz(webusb_pending_config_shares);
+        ctrl = ctrl_config_share(index);
         bool sent = webusb_transfer(ctrl);
-        if (sent) webusb_pending_config_share = 0;
+        if (sent) webusb_pending_config_shares &= ~(1u << index);
     } else if (webusb_pending_profile_share || webusb_pending_section_share) {
         ctrl = ctrl_section_share(webusb_pending_profile_share, webusb_pending_section_share);
         bool sent = webusb_transfer(ctrl);
@@ -116,6 +125,10 @@ bool webusb_flush() {
             webusb_pending_profile_share = 0;
             webusb_pending_section_share = 0;
         }
+    } else if (webusb_pending_stick_mix_preset_share) {
+        ctrl = ctrl_stick_mix_preset_share(webusb_pending_stick_mix_preset_share - 1);
+        bool sent = webusb_transfer(ctrl);
+        if (sent) webusb_pending_stick_mix_preset_share = 0;
     } else if (webusb_pending_gyro_record_marker) {
         ctrl = (Ctrl){
             .protocol_flags = CTRL_FLAG_NONE,
@@ -198,7 +211,7 @@ void webusb_handle_proc(uint8_t proc) {
 }
 
 void webusb_handle_config_get(Ctrl_cfg_type key) {
-    webusb_pending_config_share = key;
+    webusb_set_pending_config_share(key);
 }
 
 // Both indexes come straight off the wire, so they are checked before they are
@@ -245,7 +258,7 @@ void webusb_handle(Ctrl ctrl) {
     if (ctrl.message_type == STATUS_SET) webusb_handle_status_set(ctrl.payload);
     if (ctrl.message_type == CONFIG_GET) webusb_handle_config_get(ctrl.payload[0]);
     if (ctrl.message_type == CONFIG_SET) {
-        webusb_pending_config_share = ctrl.payload[0];  // Echo / confirmation.
+        webusb_set_pending_config_share(ctrl.payload[0]);  // Echo / confirmation.
         ctrl_config_set(
             ctrl.payload[0],  // Config index.
             ctrl.payload[1],  // Preset index.
@@ -264,6 +277,18 @@ void webusb_handle(Ctrl ctrl) {
     }
     if (ctrl.message_type == PASSTHROUGH_SET) {
         webusb_set_passthrough_stream(ctrl.payload[0]);
+    }
+    if (ctrl.message_type == STICK_MIX_PRESET_GET || ctrl.message_type == STICK_MIX_PRESET_SET) {
+        uint8_t index = ctrl.payload[0];
+        if (index >= STICK_MIX_PRESETS) {
+            warn("WebUSB: Stick mix preset %i out of range\n", index);
+        } else {
+            if (ctrl.message_type == STICK_MIX_PRESET_SET) {
+                config_set_stick_mix_preset(index, &ctrl.payload[1]);
+            }
+            // Share back, also as the SET confirmation.
+            webusb_pending_stick_mix_preset_share = index + 1;
+        }
     }
     if (ctrl.message_type == PROFILE_OVERWRITE) {
         int8_t indexFrom = (int8_t)ctrl.payload[1];
@@ -299,7 +324,9 @@ void webusb_read() {
 // Takes the config index to share (was bool, which collapsed every index to
 // 1 = PROTOCOL, so controller-side tuning echoed the wrong config).
 void webusb_set_pending_config_share(uint8_t index) {
-    webusb_pending_config_share = index;
+    // Zero is not a config key; indexes come off the wire, so bound them.
+    if (index == 0 || index >= 32) return;
+    webusb_pending_config_shares |= (1u << index);
 }
 
 // Gyro data stream for the local web tool (tools/ctrl-local).
@@ -414,6 +441,16 @@ void webusb_stream_gyro(float speed_dps, float accel_mult, double out_x, double 
 // the raw switch state regardless of its configured mode, so it stays
 // meaningful even when a switch is left in "inherit" mode and driven only
 // through the stock section above.
+//
+// Rotary steps (int16, last 2 bytes): running count of scroll wheel steps
+// decoded by rotary.c (+1 up, -1 down), wrapping. A
+// counter rather than a per-packet delta so steps between the throttled
+// packets are not lost; the app diffs consecutive values. Not passthrough
+// related either -- tester page convenience, like the extra buttons byte.
+//
+// Rotary diagnostics (5 bytes, see rotary_get_diagnostics): live raw and
+// debounced A/B pin levels plus per-pin change counters, so the tester can
+// show what the encoder physically does per notch.
 static bool passthrough_stream_enabled = false;
 
 void webusb_set_passthrough_stream(bool enabled) {
@@ -431,7 +468,7 @@ void webusb_stream_passthrough(passthrough_input_t input, Profile *profile) {
         .protocol_flags = CTRL_FLAG_NONE,
         .device_id = ALPAKKA,
         .message_type = PASSTHROUGH_STREAM,
-        .len = 24,
+        .len = 31,
     };
     memcpy(ctrl.payload, &input, sizeof(passthrough_input_t));
     uint16_t out_btns_1 =
@@ -473,5 +510,8 @@ void webusb_stream_passthrough(passthrough_input_t input, Profile *profile) {
     memcpy(ctrl.payload + 19, &rx, 2);
     memcpy(ctrl.payload + 21, &ry, 2);
     ctrl.payload[23] = profile_get_extra_buttons_physical();
+    int16_t rotary_steps = rotary_get_steps();
+    memcpy(ctrl.payload + 24, &rotary_steps, 2);
+    rotary_get_diagnostics(ctrl.payload + 26);
     webusb_transfer(ctrl);
 }

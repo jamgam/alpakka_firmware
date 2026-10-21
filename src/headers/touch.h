@@ -6,6 +6,7 @@
 // The maximum elapsed time before the measurement is assumed infinite.
 // Also the time limit to perform multiple measurements.
 #define TOUCH_TIMEOUT 100  // Microseconds.
+#define TOUCH_MULTISAMPLE_MAX_US 250  // Wall time cap for one multisample.
 
 // The starting baseline threshold value when using dynamic.
 #define TOUCH_AUTO_START_V0_GEN0 2  // Microseconds.

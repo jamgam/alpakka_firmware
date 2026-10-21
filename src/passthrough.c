@@ -23,18 +23,6 @@ static volatile bool pause_requested = false;
 static volatile bool pause_request_ack = false;
 static uint32_t passthrough_core1_stack[2048 / sizeof(uint32_t)] __attribute__((aligned(8)));
 
-// Mounted DS4 HID device, so a pause/resume cycle (see passthrough_pause_loop)
-// can re-arm its report request: the in-flight request from before the pause
-// depends on an interrupt that was masked out for the whole pause window, so
-// it never completes on its own and nothing re-issues it (the only other
-// place that does is the report-received callback, which needs a completion
-// to fire in the first place). Both set (mount) and read (resume) happen on
-// core1, so no synchronization is needed.
-static bool ds4_mounted = false;
-static uint8_t ds4_dev_addr = 0;
-static uint8_t ds4_instance = 0;
-
-
 void __no_inline_not_in_flash_func(passthrough_pause_start)() {
     if (!core1_started) return;
     uint32_t timeout = time_us_32() + 2000000;
@@ -101,15 +89,6 @@ void __no_inline_not_in_flash_func(passthrough_core1)() {
         if (pause_requested) {
             passthrough_pause_loop();
             info("PASSTHROUGH: resume\n");
-            // The report request pending before the pause depended on an
-            // interrupt masked out for the whole pause window (see
-            // ds4_mounted's comment above), so it never completes and
-            // nothing else re-issues it. Re-arm explicitly; this is a no-op
-            // if a request actually is still outstanding (tuh_hid_receive_report
-            // fails safely on an already-claimed endpoint), so it can't
-            // double-queue a transfer or add steady-state latency -- it only
-            // ever runs on this rare, already-latency-affecting path.
-            if (ds4_mounted) tuh_hid_receive_report(ds4_dev_addr, ds4_instance);
         }
         if (!host_failed) tuh_task();
     }
@@ -209,180 +188,12 @@ void passthrough_report() {
         }
 
         webusb_stream_passthrough(input, profile);
-        /*
-        if (input.thumbstick_lx) info("Thumbstick LX: %d\n", input.thumbstick_lx);
-        if (input.thumbstick_ly) info("Thumbstick LY: %d\n", input.thumbstick_ly);
-        if (input.thumbstick_rx) info("Thumbstick RX: %d\n", input.thumbstick_rx);
-        if (input.thumbstick_ry) info("Thumbstick RY: %d\n", input.thumbstick_ry);
-        if (input.bits.dpad_up) info("DPAD_UP\n");
-        if (input.bits.dpad_down) info("DPAD_DOWN\n");
-        if (input.bits.dpad_left) info("DPAD_LEFT\n");
-        if (input.bits.dpad_right) info("DPAD_RIGHT\n");
-        if (input.bits.start) info("START\n");
-        if (input.bits.back) info("BACK\n");
-        if (input.bits.l3) info("LEFT_THUMB\n");
-        if (input.bits.r3) info("RIGHT_THUMB\n");
-        if (input.bits.l1) info("LEFT_SHOULDER\n");
-        if (input.bits.r1) info("RIGHT_SHOULDER\n");
-        if (input.bits.l2) info("LEFT_TRIGGER\n");
-        if (input.bits.r2) info("RIGHT_TRIGGER\n");
-        //if (input.bits.guide) info("GUIDE\n"); // Home
-        if (input.bits.share) info("SHARE\n");
-        if (input.bits.a) info("A\n");
-        if (input.bits.b) info("B\n");
-        if (input.bits.x) info("X\n");
-        if (input.bits.y) info("Y\n");
-        if (input.bits.mode) info("MODE\n");
-        if (input.bits.capture) info("CAPTURE\n");
-        if (input.bits.paddle_l) info("PADDLE_L\n");
-        if (input.bits.paddle_r) info("PADDLE_R\n");
-        */
     }
 }
 
 usbh_class_driver_t const* usbh_app_driver_get_cb(uint8_t* driver_count){
     *driver_count = 1;
     return &usbh_xinput_driver;
-}
-
-// Tegenaria in "DS4" mode enumerates as a Sony DualShock 4 (CUH-ZCT2) clone:
-// one HID interface, one 64-byte report (id 0x01) carrying sticks, buttons,
-// and touchpad together, refreshed at a genuine 1000Hz -- unlike xinput mode,
-// where the vendor interface carrying mode/capture/paddles only refreshes
-// internally around 100Hz despite its endpoint also polling at 1ms. Layout
-// from the upstream Linux hid-playstation.c DS4 report structs. Several
-// buttons have no standard DS4 report bits of their own and are faked
-// through other fields, confirmed against hardware capture and the
-// controller's own button labels, each faking a touchpad touch at one of
-// three fixed, distinct X values -- confirmed against a hardware capture
-// (LOG_PASSTHROUGH): the paddles at DS4_PADDLE_L_X/R_X below, no click; and
-// Back/Select at its own fixed X (unused here, see gamepad.bits.back)
-// *with* the click bit set. Since there are only two touch points but three
-// possible fake touches, any two of {Back, paddle L, paddle R} can be
-// reported at once (one per point) but never all three -- an inherent
-// limit of this fake-touchpad encoding, not a bug. Paddle detection matches
-// each point's X exactly against the known constants rather than trusting
-// any active touch left/right of center, since an unrelated point can read
-// active with a stray X while another point carries a real button (e.g.
-// Back's own point sits far left of paddle L's, so a naive left/right split
-// misreads Back as paddle L). Capture fakes DS4's Share bit, unrelated to
-// the touchpad. "M" has no known encoding here (a prior guess -- the
-// otherwise-unused L2-digital bit, inverted -- didn't hold on hardware
-// capture, stuck reading idle regardless of M state) so it is not decoded
-// from this report at all; see gamepad.bits.mode below.
-#define DS4_VID 0x054C
-#define DS4_PID 0x09CC
-#define DS4_PADDLE_L_X 455
-#define DS4_PADDLE_R_X 1455
-
-static void ds4_apply_dpad(uint8_t hat) {
-    gamepad.bits.dpad_up    = (hat == 0 || hat == 1 || hat == 7);
-    gamepad.bits.dpad_right = (hat == 1 || hat == 2 || hat == 3);
-    gamepad.bits.dpad_down  = (hat == 3 || hat == 4 || hat == 5);
-    gamepad.bits.dpad_left  = (hat == 5 || hat == 6 || hat == 7);
-}
-
-static void ds4_report_parse(uint8_t const *r, uint16_t len) {
-    // Report id (1) + common (32) + touch reports; we only read both touch
-    // points of the first touch report, offset 34-42 (point 0: 35-38, point
-    // 1: 39-42). Both points are read (not just point 0) because Tegenaria
-    // reports each paddle as its own touch point, so pressing both paddles
-    // at once needs both slots to register both presses.
-    if (len < 43 || r[0] != 0x01) return;
-
-    mutex_enter_blocking(&passthrough_mutex);
-
-    // DS4's raw Y axis increases downward; XInput's sThumbLY/RY (what the
-    // shared invert_y=true in passthrough_report() was calibrated against)
-    // increases upward. Flip the sign here, at the source, instead of
-    // touching the shared downstream code the xinput path also relies on.
-    // Inverted axes (ly, ry): unlike (r-128)*256, (128-r)*256 overflows
-    // int16_t at the extreme (r=0 -> 128*256=32768), wrapping to -32768 and
-    // flipping the sign right at the top of the stick's travel. Clamp before
-    // the narrowing cast.
-    gamepad.thumbstick_lx = (int16_t)((r[1] - 128) * 256);
-    gamepad.thumbstick_ly = (int16_t)constrain((128 - r[2]) * 256, -32768, 32767);
-    gamepad.thumbstick_rx = (int16_t)((r[3] - 128) * 256);
-    gamepad.thumbstick_ry = (int16_t)constrain((128 - r[4]) * 256, -32768, 32767);
-
-    ds4_apply_dpad(r[5] & 0x0F);
-    gamepad.bits.x = (r[5] >> 4) & 1;  // Square
-    gamepad.bits.a = (r[5] >> 5) & 1;  // Cross
-    gamepad.bits.b = (r[5] >> 6) & 1;  // Circle
-    gamepad.bits.y = (r[5] >> 7) & 1;  // Triangle
-
-    gamepad.bits.l1    = (r[6] >> 0) & 1;
-    gamepad.bits.r1    = (r[6] >> 1) & 1;
-    gamepad.bits.start = (r[6] >> 5) & 1;  // Options
-    gamepad.bits.l3    = (r[6] >> 6) & 1;
-    gamepad.bits.r3    = (r[6] >> 7) & 1;
-    bool ds4_share = (r[6] >> 4) & 1;  // Capture, see comment above.
-
-    gamepad.bits.guide = r[7] & 1;  // PS button
-    bool touchpad_click = (r[7] >> 1) & 1;
-
-    gamepad.bits.l2 = r[8] > TRIGGER_THRESHOLD;
-    gamepad.bits.r2 = r[9] > TRIGGER_THRESHOLD;
-
-    bool touch0_active = !(r[35] & 0x80);
-    uint16_t touch0_x = ((r[37] & 0x0F) << 8) | r[36];
-    bool touch1_active = !(r[39] & 0x80);
-    uint16_t touch1_x = ((r[41] & 0x0F) << 8) | r[40];
-
-    gamepad.bits.share = false;  // No distinct output bit; folded into "capture" below.
-    // "M" has no reliable DS4 report bit on this hardware: the previous
-    // L2-digital-bit reuse (idle=1, held=0) never actually moved on capture
-    // (stuck at idle regardless of M state), so instead of chasing where
-    // else it might be encoded, "M" is just not decoded from passthrough at
-    // all -- always reads as released, both on Zero (where it's PIN_NONE
-    // anyway) and elsewhere.
-    gamepad.bits.mode = false;
-    gamepad.bits.back = touchpad_click;
-    gamepad.bits.capture = ds4_share;
-    gamepad.bits.paddle_l =
-        (touch0_active && touch0_x == DS4_PADDLE_L_X) ||
-        (touch1_active && touch1_x == DS4_PADDLE_L_X);
-    gamepad.bits.paddle_r =
-        (touch0_active && touch0_x == DS4_PADDLE_R_X) ||
-        (touch1_active && touch1_x == DS4_PADDLE_R_X);
-
-    if (logging_has_mask(LOG_PASSTHROUGH)) {
-        info(
-            "DS4 raw: click=%d t0=%d,%d t1=%d,%d\n",
-            touchpad_click, touch0_active, touch0_x, touch1_active, touch1_x
-        );
-    }
-
-    mutex_exit(&passthrough_mutex);
-}
-
-void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_report, uint16_t desc_len) {
-    uint16_t vid, pid;
-    tuh_vid_pid_get(dev_addr, &vid, &pid);
-    if (vid != DS4_VID || pid != DS4_PID) return;
-    info("PASSTHROUGH: DS4 (Tegenaria) mounted addr=%02x instance=%d\n", dev_addr, instance);
-    ds4_mounted = true;
-    ds4_dev_addr = dev_addr;
-    ds4_instance = instance;
-    if (!tuh_hid_receive_report(dev_addr, instance)) {
-        error("  DS4 receive report request failed\n");
-    }
-}
-
-void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance) {
-    info("PASSTHROUGH: HID device unmounted addr=%02x instance=%d\n", dev_addr, instance);
-    if (ds4_mounted && dev_addr == ds4_dev_addr && instance == ds4_instance) {
-        ds4_mounted = false;
-    }
-}
-
-void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len) {
-    uint16_t vid, pid;
-    tuh_vid_pid_get(dev_addr, &vid, &pid);
-    if (vid == DS4_VID && pid == DS4_PID) {
-        ds4_report_parse(report, len);
-    }
-    tuh_hid_receive_report(dev_addr, instance);
 }
 
 void tuh_xinput_report_received_cb(uint8_t dev_addr, uint8_t instance, xinputh_interface_t const* xid_itf, uint16_t len)

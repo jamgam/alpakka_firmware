@@ -52,6 +52,11 @@ struct Button_struct {
     // ButtonMode SEQUENCE: delay before actions_secondary, in ms. Zero for
     // buttons not built from a ctrl profile (see Button_from_ctrl).
     uint16_t sequence_delay;
+    // MOUSE_TURN_LEFT/RIGHT bound on this button: angle in degrees (0 =
+    // CFG_TURN_DEFAULT_ANGLE) and smoothing time in ms (0 = instant). See
+    // CtrlButton.turn_angle/turn_time and hid_turn.
+    uint8_t turn_angle;
+    uint16_t turn_time;
     bool state_primary;
     bool state_secondary;
     bool state_terciary;

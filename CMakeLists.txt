@@ -190,5 +190,13 @@ if(DEVICE MATCHES "alpakka_lite")
 endif()
 
 
+# On RP2350 run the whole program from SRAM (copied from flash at boot): the
+# tick otherwise spends much of its time on XIP cache misses, with the flash
+# clock slowed for the overclock (see flash_timing_init) and both cores
+# sharing the cache. Fits with room to spare (~430 KB of 520 KB).
+if(PICO_PLATFORM MATCHES "rp2350")
+    pico_set_binary_type(${PROJECT} copy_to_ram)
+endif()
+
 pico_enable_stdio_uart(${PROJECT} 1)
 pico_add_extra_outputs(${PROJECT})

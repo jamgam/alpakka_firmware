@@ -49,6 +49,7 @@ Flow diagram: docs/replay.md
 #include "ctrl.h"
 #include "gyro.h"
 #include "hid.h"
+#include "imu.h"
 #include "wireless.h"
 #include "profile.h"
 #include "xinput.h"
@@ -82,6 +83,9 @@ double gamepad_axis_last[6] = {0,};
 // Replay reports.
 static KeyboardReport last_report_keyboard;
 static MouseReport last_report_mouse;
+// Wired HID report timing, read by the USB frame lock stats (loop.c).
+static uint32_t wired_arm_us = 0;  // When the last report was armed.
+static bool wired_busy = false;  // A report was due but the endpoint was busy.
 static GamepadReport last_report_gamepad;
 static XInputReport last_report_xinput;
 
@@ -173,8 +177,66 @@ void hid_procedure_release(uint8_t procedure) {
     if (procedure == PROC_LAYER_HOLD_2) profile_set_layer(2, false);
 }
 
+// 0-based stick mix preset selected by an action, or -1 if it is not one.
+static int8_t hid_stick_mix_preset_index(uint8_t key) {
+    if (is_between(key, STICK_MIX_PRESET_1, STICK_MIX_PRESET_11)) {
+        return key - STICK_MIX_PRESET_1;
+    }
+    if (is_between(key, STICK_MIX_PRESET_12, STICK_MIX_PRESET_16)) {
+        return key - STICK_MIX_PRESET_12 + 11;
+    }
+    return -1;
+}
+
+// Queued MOUSE_TURN_LEFT/RIGHT turn not yet emitted, in degrees (positive =
+// right), and the fraction of it emitted per tick.
+static float turn_pending = 0;
+static float turn_factor = 1;
+
+void hid_turn(float degrees, uint16_t time_ms) {
+    turn_pending += degrees;
+    float ticks = (float)time_ms / CFG_TICK_INTERVAL_IN_MS;
+    if (ticks <= 1) {
+        turn_factor = 1;
+    } else {
+        // Same decay as the thumbstick flick stick (see calc_flick_time in
+        // thumbstick/rotation.c): a 180 degree turn decays to under one
+        // degree in time_ms, fast at first and coasting to a stop.
+        turn_factor = 1 - powf(1.0f / 180.0f, 1.0f / ticks);
+    }
+}
+
+void hid_turn_report(float counts_per_degree) {
+    if (turn_pending == 0) return;
+    if (counts_per_degree <= 0) {
+        turn_pending = 0;
+        return;
+    }
+    float delta = turn_pending * turn_factor;
+    // Flush the tail once less than one count is left, so the total turn
+    // is exact instead of decaying forever.
+    if (fabsf((turn_pending - delta) * counts_per_degree) < 1) delta = turn_pending;
+    // Keep each report within the int16 mouse delta, leaving the rest for
+    // the next ticks.
+    float max_delta = 30000 / counts_per_degree;
+    delta = constrain(delta, -max_delta, max_delta);
+    turn_pending -= delta;
+    hid_mouse_move(delta * counts_per_degree, 0);
+}
+
+static void hid_turn_press(uint8_t key) {
+    // Angle and smoothing come from the button the action is bound on.
+    // Actions fired from anywhere else (rotary, macros, delayed alarms such
+    // as a SEQUENCE second click) turn by the default angle, instantly.
+    uint8_t angle = button_reporting ? button_reporting->turn_angle : 0;
+    uint16_t time = button_reporting ? button_reporting->turn_time : 0;
+    if (angle == 0) angle = CFG_TURN_DEFAULT_ANGLE;
+    hid_turn(key == MOUSE_TURN_LEFT ? -angle : angle, time);
+}
+
 void hid_press(uint8_t key) {
     if (key == KEY_NONE) return;
+    else if (key == MOUSE_TURN_LEFT || key == MOUSE_TURN_RIGHT) hid_turn_press(key);
     else if (key == MOUSE_SCROLL_FLICK_UP) {
         // Static: profile_scroll_flick schedules delayed alarms that read this
         // array later, so it must outlive this call, not live on the stack.
@@ -182,6 +244,12 @@ void hid_press(uint8_t key) {
         profile_scroll_flick(actions);
     }
     else if (key >= PROC_INDEX) hid_procedure_press(key);
+    else if (hid_stick_mix_preset_index(key) >= 0) {
+        gyro_stick_mix_preset_select(hid_stick_mix_preset_index(key));
+    }
+    else if (key == IMU_FUSION_CYCLE) {
+        config_set_imu_fusion((config_get_imu_fusion() + 1) % IMU_FUSION_COUNT, true);
+    }
     else {
         state_matrix[key] += 1;
         if (key >= GAMEPAD_INDEX) synced_gamepad = false;
@@ -195,7 +263,10 @@ void hid_release(uint8_t key) {
     else if (key == MOUSE_SCROLL_UP) return;
     else if (key == MOUSE_SCROLL_DOWN) return;
     else if (key == MOUSE_SCROLL_FLICK_UP) return;
+    else if (key == MOUSE_TURN_LEFT || key == MOUSE_TURN_RIGHT) return;
     else if (key >= PROC_INDEX) hid_procedure_release(key);
+    else if (hid_stick_mix_preset_index(key) >= 0) return;
+    else if (key == IMU_FUSION_CYCLE) return;
     else {
         if (state_matrix[key] > 0) {  // Do not allow to wrap / go negative.
             state_matrix[key] -= 1;
@@ -517,9 +588,22 @@ void hid_report_keyboard(bool wired) {
     last_report_keyboard = report;
 }
 
+// Mouse on its own HID interface and endpoint (config usb_mouse_endpoint),
+// read once: the USB descriptors are fixed until the next restart.
+bool hid_mouse_split() {
+    #ifdef DEVICE_IS_ALPAKKA
+        static int8_t split = -1;
+        if (split < 0) split = (config_get_usb_mouse_endpoint() == 1);
+        return split;
+    #else
+        return false;
+    #endif
+}
+
 void hid_report_mouse(bool wired) {
     MouseReport report = hid_get_mouse_report();
-    if (wired) tud_hid_report(REPORT_MOUSE, &report, sizeof(report));
+    uint8_t instance = hid_mouse_split() ? HID_INSTANCE_MOUSE : HID_INSTANCE_SHARED;
+    if (wired) tud_hid_n_report(instance, REPORT_MOUSE, &report, sizeof(report));
     else wireless_send_hid(REPORT_MOUSE, &report, sizeof(report));
     bool under_one = (
         fabs(mouse_x) < 1 &&
@@ -599,7 +683,9 @@ bool hid_should_replay(ReportType type) {
     return false;
 }
 
-ReportType hid_get_priority() {
+// With include_mouse false (mouse on its own endpoint), the mouse is left out
+// of the shared endpoint's priority.
+ReportType hid_get_priority(bool include_mouse) {
     // Not all events are sent everytime, they are delivered based on their
     // priority ratio and how long they have been queueing.
     // For example thumbstick movement may be queued for some cycles if there
@@ -607,18 +693,18 @@ ReportType hid_get_priority() {
     //
     // Calculate priority ratios.
     hid_evaluate_gamepad_synced(); // Special case because accumulative absolute axis.
-    if (!synced_mouse) priority_mouse += 1 * HID_REPORT_PRIORITY_RATIO;
+    if (include_mouse && !synced_mouse) priority_mouse += 1 * HID_REPORT_PRIORITY_RATIO;
     if (!synced_gamepad) priority_gamepad += 1;
     // Replay.
     if (synced_keyboard && hid_should_replay(REPORT_KEYBOARD)) return REPORT_REPLAY_KEYBOARD;
-    if (synced_mouse && hid_should_replay(REPORT_MOUSE)) return REPORT_REPLAY_MOUSE;
+    if (include_mouse && synced_mouse && hid_should_replay(REPORT_MOUSE)) return REPORT_REPLAY_MOUSE;
     if (synced_gamepad && hid_should_replay(REPORT_GAMEPAD)) {
         if (config_get_protocol() == PROTOCOL_GENERIC) return REPORT_REPLAY_GAMEPAD;
         else return REPORT_REPLAY_XINPUT;
     }
     // Evaluate keyboard / mouse / gamepad.
     if (!synced_keyboard) return REPORT_KEYBOARD;
-    if (!synced_mouse && (priority_mouse > priority_gamepad)) return REPORT_MOUSE;
+    if (include_mouse && !synced_mouse && (priority_mouse > priority_gamepad)) return REPORT_MOUSE;
     if (!synced_gamepad) {
         if (config_get_protocol() == PROTOCOL_GENERIC) return REPORT_GAMEPAD;
         else return REPORT_XINPUT;
@@ -629,15 +715,34 @@ ReportType hid_get_priority() {
 bool hid_report_wired() {
     if (!hid_allow_communication) return true;
     uint8_t protocol = config_get_protocol();
-    ReportType device_to_report = hid_get_priority();
+    bool split = hid_mouse_split();
+    ReportType device_to_report = hid_get_priority(!split);
     tud_task();
     if (tud_ready()) {
-        if (tud_hid_ready()) {
-            webusb_read();
-            webusb_flush();
+        // Own mouse endpoint: the frame lock stats follow the mouse.
+        if (split && !synced_mouse) {
+            if (tud_hid_n_ready(HID_INSTANCE_MOUSE)) {
+                hid_report_mouse(true);
+                wired_arm_us = time_us_32();
+                wired_busy = false;
+            } else {
+                wired_busy = true;
+            }
+        }
+        if (tud_hid_n_ready(HID_INSTANCE_SHARED)) {
+            // Arm the report first, so WebUSB traffic (eg log lines) does not
+            // delay it.
             if (device_to_report == REPORT_KEYBOARD) hid_report_keyboard(true);
             if (device_to_report == REPORT_MOUSE) hid_report_mouse(true);
             if (device_to_report == REPORT_GAMEPAD) hid_report_gamepad(true);
+            if (!split) {
+                if (device_to_report) wired_arm_us = time_us_32();
+                wired_busy = false;
+            }
+            webusb_read();
+            webusb_flush();
+        } else if (!split) {
+            wired_busy = device_to_report != 0;
         }
         // Report XInput every loop instead of throttling it by priority like the HID keyboard/mouse/gamepad
         // It uses a separate endpoint so it will be fine
@@ -652,9 +757,17 @@ bool hid_report_wired() {
     }
 }
 
+uint32_t hid_get_wired_arm_us() {
+    return wired_arm_us;
+}
+
+bool hid_get_wired_busy() {
+    return wired_busy;
+}
+
 bool hid_report_wireless() {
     if (!hid_allow_communication) return true;
-    ReportType device_to_report = hid_get_priority();
+    ReportType device_to_report = hid_get_priority(true);
     if (device_to_report == REPORT_KEYBOARD) hid_report_keyboard(false);
     if (device_to_report == REPORT_MOUSE) hid_report_mouse(false);
     if (device_to_report == REPORT_GAMEPAD) hid_report_gamepad(false);

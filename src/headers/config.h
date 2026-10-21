@@ -14,7 +14,7 @@
 
 #define NVM_CONTROL_BYTE 0b01010101
 #define NVM_CONFIG_ADDR 0x001D0000
-#define NVM_CONFIG_SIZE 256
+#define NVM_CONFIG_SIZE 768
 
 #define NVM_PROFILE_SIZE 4096
 #define NVM_PROFILE_SLOTS 14
@@ -69,6 +69,12 @@
 // Angular speed (in dps) that deflects a gamepad axis to full scale when a
 // gyro axis is mapped to one in an incremental mode, at 100% axis sens.
 #define CFG_GYRO_STICK_FULL_SCALE_DPS 180.0
+// Largest pending in-game turn (degrees) that gyro-to-stick angle catch-up
+// banks, so a wild flick cannot keep the stick pinned for seconds.
+#define CFG_GYRO_STICK_CATCHUP_MAX_DEG 360.0
+// How long vertical dampening takes to ease off once the horizontal rotation
+// slows, so the wobble as a flick stops is damped too.
+#define CFG_GYRO_VDAMP_RELEASE_MS 100.0
 
 #define CFG_MOUSE_WHEEL_DEBOUNCE 1000
 #define CFG_ACCEL_CORRECTION_SMOOTH 50  // Number of averaged samples for the correction vector.
@@ -79,6 +85,7 @@
 #define CFG_HOLD_LONG_TIME 2000  // Milliseconds.
 #define CFG_DOUBLE_PRESS_TIME 300  // Milliseconds.
 #define CFG_HOME_SLEEP_TIME 5000  // Milliseconds.
+#define CFG_TURN_DEFAULT_ANGLE 90  // Degrees, MOUSE_TURN_LEFT/RIGHT without a button angle.
 
 #define CFG_DHAT_DEBOUNCE_TIME 100  // Milliseconds.
 
@@ -150,6 +157,23 @@ typedef struct __packed _Config {
     uint8_t scroll_notches;       // Notches per flick (0 = default 7).
     uint8_t scroll_flick_min_ms;  // Flick total duration min (0 = default 50).
     uint8_t scroll_flick_max_ms;  // Flick total duration max (0 = default 70).
+    // Global stick mix presets. The header is NVM_CONTROL_BYTE once they are
+    // initialized: configs saved before they existed (when NVM_CONFIG_SIZE was
+    // 256) read 0xFF erased flash here, and start with empty presets. Slots
+    // added by a larger STICK_MIX_PRESETS read 0xFF too, and are emptied one
+    // by one (see config_init_stick_mix_presets).
+    uint8_t stick_mix_presets_header;
+    CtrlStickMixPreset stick_mix_presets[STICK_MIX_PRESETS];
+    // Gyro range / fusion mode (ImuFusion in imu.h). Configs saved before the
+    // field existed read padding here (0, or 0xFF from erased flash); anything
+    // out of range falls back to the original split mode.
+    uint8_t imu_fusion;
+    // USB frame lock (loop.c): 0 = free-running tick, 1 = ticks locked to the
+    // USB start-of-frame. Same fallback rules as imu_fusion (out of range = 0).
+    uint8_t usb_sof_lock;
+    // Mouse on its own USB HID interface/endpoint: 0 = shared with keyboard
+    // (and the HID gamepad), 1 = own. Applies after the automatic restart.
+    uint8_t usb_mouse_endpoint;
     uint8_t padding[256]; // Guarantee block is at least 256 bytes or more.
 } Config;
 
@@ -158,6 +182,8 @@ void config_init_profiles();
 void config_sync();
 Config* config_read();
 void config_delete();
+CtrlStickMixPreset* config_get_stick_mix_preset(uint8_t index);
+void config_set_stick_mix_preset(uint8_t index, uint8_t *data);
 
 void config_set_thumbstick_offset(float lx, float ly, float rx, float ry);
 void config_set_gyro_offset(double ax, double ay, double az, double bx, double by, double bz);
@@ -203,6 +229,12 @@ void config_set_gyro_user_offset(int8_t x, int8_t y, int8_t z);
 void config_set_thumbstick_smooth_samples(uint8_t value);
 void config_set_gyro_accel(uint8_t mode, uint8_t values[6]);
 uint8_t config_get_gyro_accel_mode();
+void config_set_imu_fusion(uint8_t mode, bool notify_webusb);
+uint8_t config_get_imu_fusion();
+void config_set_usb_sof_lock(uint8_t value);
+uint8_t config_get_usb_sof_lock();
+void config_set_usb_mouse_endpoint(uint8_t value);
+uint8_t config_get_usb_mouse_endpoint();
 uint8_t config_get_gyro_accel_value(uint8_t index);
 void config_set_scroll(uint8_t mode, uint8_t notches, uint8_t min_ms, uint8_t max_ms);
 uint8_t config_get_scroll_mode();

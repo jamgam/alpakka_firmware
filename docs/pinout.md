@@ -30,11 +30,13 @@ GPIO numbers (not physical Pico pin numbers).
 | 21   | `PIN_USB_DP`        | PIO-USB host D+ (passthrough gamepad port, driven by core1) |
 | 22   | `PIN_DPAD_LEFT`     | Microswitch: dpad left (also driven by passthrough) |
 | 25   | `PIN_LED_BOARD`     | Board status LED (the Pico's onboard LED) |
+| 26   | `PIN_ROTARY_A`      | Mouse-wheel encoder A — `pico2` only (face button A on the Zero) |
+| 27   | `PIN_ROTARY_B`      | Mouse-wheel encoder B — `pico2` only (face button B on the Zero) |
 
 Face buttons (`PIN_A`/`PIN_B`/`PIN_X`/`PIN_Y`) are wired on
 `BOARD=waveshare_rp2350_zero` only — see the per-board section below.
 On `BOARD=pico2` they're still `PIN_VIRTUAL`, unused GPIOs there are
-1, 6, 9, 26–29 (and 23/24, but see the caveat below — don't use those
+1, 6, 9, 28, 29 (and 23/24, but see the caveat below — don't use those
 for anything).
 
 Everything else from the upstream Alpakka (thumbsticks, ABXY triggers
@@ -54,9 +56,14 @@ the passthrough gamepad rather than physical inputs — or `PIN_NONE`.
   (Pico-PIO-USB requirement). `PIN_USB_PINOUT` selects the order:
   `0` → DM = DP + 1, `1` → DM = DP − 1. The port also needs 5&nbsp;V (VBUS)
   supplied to the downstream gamepad from the board's 5&nbsp;V rail.
+- **Rotary encoder** (`pico2` only): a bare 3-pin mouse-wheel encoder
+  (e.g. 9&nbsp;mm mouse scroll encoder) — outer pins to GPIO 26/27, middle
+  (common) pin to GND (AGND, physical pin 33, is adjacent). No power pin;
+  internal pull-ups are enabled by `rotary.c`. Swap A/B if the scroll
+  direction is inverted. Actions come from the profile's rotary sections.
 - No ADC is used: the lite build has no analog thumbsticks, so GPIO 26–29
-  are otherwise free on `pico2` (all four are face buttons on the Zero
-  instead — see below).
+  are plain digital pins — 26/27 are the rotary encoder and 28/29 are free
+  on `pico2` (all four are face buttons on the Zero instead — see below).
 - **GPIO 23/24 are not general-purpose on a genuine Pico/Pico 2**: 23 is
   wired to the onboard SMPS regulator's power-save mode select, and 24 is
   VBUS sense. Both are technically readable/writable as GPIO, but doing so
@@ -107,10 +114,9 @@ Caveats when wiring an RP2350-Zero with the pin map above:
   `Profile__load_from_config`), never reading real hardware regardless of
   whether ER1's slot is bound to anything, so an unbound (mode 0) switch
   here just does nothing rather than falling back to stock "M" behavior.
-  Passthrough no longer forwards "M" at all either (see `gamepad.bits.mode`
-  in `passthrough.c` — a prior bit-position guess for decoding it from the
-  DS4 report didn't hold up against hardware capture), so there's no stock
-  M input left to leak through any path.
+  The only remaining "M" source is passthrough: a Tegenaria's vendor "mode"
+  button (`gamepad.bits.mode` in `passthrough.c`) still drives the stock
+  section's virtual press.
 - **Reserved for future IMUs**: GPIO 6 and 9 are free, front-edge GPIOs,
   left unused so a future 3rd/4th IMU's chip-select lines can go there
   instead of the rear pads — one CS pin per IMU, sharing SPI0/SPI1 with

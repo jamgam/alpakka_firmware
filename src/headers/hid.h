@@ -19,6 +19,37 @@
 
 #define KEY_NONE 0
 
+// Bindable (custom): select global stick mix preset 1~16 (see
+// gyro_stick_mix_preset_select); selecting the active one again does
+// nothing. Carved from the keyboard indexes this firmware
+// never defines above 115 (HID Execute..Find, then 130~134 after the volume
+// keys), which the keyboard report never sends since it only scans up to
+// 115, so they cannot leak to the host. The PROC range has no index left
+// (see PROC_INDEX + 53). Presets 1~11 are 116~126, presets 12~16 are
+// 130~134; see hid_stick_mix_preset_index.
+#define STICK_MIX_PRESET_1   116
+#define STICK_MIX_PRESET_11  126
+#define STICK_MIX_PRESET_12  130
+#define STICK_MIX_PRESET_16  134
+
+// Bindable (custom): "flick stick" on a button, turning the in-game camera
+// left/right by the angle set on the button it is bound to
+// (CtrlButton.turn_angle), optionally smoothed over CtrlButton.turn_time.
+// Degrees are converted to mouse counts with the game's counts per 360
+// degrees from the profile's gyro section (CtrlGyro.rws_counts_per_360);
+// with no counts configured the action does nothing. Carved from HID
+// keyboard usages 1~2 (ErrorRollOver, POSTFail), which are not real keys;
+// hid_press intercepts them so they never reach the keyboard report. See
+// hid_turn.
+#define MOUSE_TURN_LEFT   1
+#define MOUSE_TURN_RIGHT  2
+
+// Bindable (custom): cycle the gyro range / fusion mode (ImuFusion in imu.h)
+// for A/B testing, saved like the IMU_FUSION config. Carved from 153, the
+// last keyboard index this firmware never defines (after KEY_LANG_9), which
+// the keyboard report never sends since it only scans up to 115.
+#define IMU_FUSION_CYCLE  153
+
 #define KEY_A 4
 #define KEY_B 5
 #define KEY_C 6
@@ -344,6 +375,12 @@ void hid_macro(uint8_t index);
 // Mouse axis.
 void hid_mouse_move(double x, double y);
 void hid_mouse_scroll(double x, double y);
+// Queue an in-game turn of `degrees` (positive = right), emitted as mouse X
+// counts over `time_ms` (0 = all in the next report) by hid_turn_report.
+void hid_turn(float degrees, uint16_t time_ms);
+// Emit this tick's share of the queued turn. `counts_per_degree` of zero
+// drops the queued turn.
+void hid_turn_report(float counts_per_degree);
 
 // Gamepad.
 bool hid_is_axis(uint8_t action);
@@ -353,7 +390,10 @@ bool hid_is_gamepad_axis(uint8_t action);
 void hid_gamepad_axis(GamepadAxis axis, double value);
 
 // Report.
+bool hid_mouse_split();
 bool hid_report_wired();
+uint32_t hid_get_wired_arm_us();
+bool hid_get_wired_busy();
 bool hid_report_wireless();
 
 #define HID_REPORT_PRIORITY_RATIO 8

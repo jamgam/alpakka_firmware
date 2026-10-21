@@ -24,6 +24,72 @@ typedef enum GyroSpace_enum {
     GYRO_SPACE_PLAYER_TURN,
 } GyroSpace;
 
+// Stick mix ramp shape, from the start to the end deflection.
+typedef enum GyroStickMixCurve_enum {
+    GYRO_STICK_MIX_LINEAR,
+    GYRO_STICK_MIX_ACCELERATING,  // Slow start, fast finish (ease-in).
+    GYRO_STICK_MIX_DECELERATING,  // Fast start, slow finish (ease-out).
+} GyroStickMixCurve;
+
+// Stick mix value unit.
+typedef enum GyroStickMixUnit_enum {
+    // Right stick deflection in [-1,1], added on top of the gyro output.
+    GYRO_STICK_MIX_PERCENT,
+    // In-game turn speed (dps), added to the gyro turn in gyro-to-stick by
+    // RWS before the game curve inversion. Needs the axis's turn speed.
+    GYRO_STICK_MIX_DPS,
+} GyroStickMixUnit;
+
+// One axis of the stick mix, + = right (horizontal) / down (vertical): ramps
+// from start to end over ramp_s from the press, then holds at end.
+typedef struct GyroStickMixAxis_struct {
+    GyroStickMixUnit unit;
+    float start;
+    float end;
+    float ramp_s;  // Zero is no ramp: constant start value.
+    GyroStickMixCurve curve;
+} GyroStickMixAxis;
+
+// Stick mix: mixed into the gyro output while the pin is held and the gyro
+// reports incrementally.
+typedef struct GyroStickMix_struct {
+    uint8_t pin;  // PIN_NONE is off.
+    GyroStickMixAxis x;
+    GyroStickMixAxis y;
+    // Runtime: whether the pin was held last report, and when it was pressed.
+    bool held;
+    uint64_t press_us;
+} GyroStickMix;
+
+// Gyro-to-stick by RWS, per axis (horizontal / vertical).
+typedef struct GyroStickAxis_struct {
+    float rws;  // In-game degrees per physical degree.
+    float turn_dps;  // Game's turn speed at full deflection. Zero is off.
+    float boost_dps;  // Game's extra turn speed once held at the edge.
+    // In-game degrees still owed because the gyro turned faster than the
+    // stick can make the game turn (angle catch-up).
+    float debt;
+    // Model of the game's edge boost timer: ticks the stick has been held at
+    // full deflection in edge_sign's direction.
+    uint32_t edge_ticks;
+    int8_t edge_sign;
+} GyroStickAxis;
+
+// Settings shared by both GyroStickAxis.
+typedef struct GyroStickConfig_struct {
+    bool catchup;
+    // Keep paying out the catch-up turn while the gyro is disengaged (touch
+    // modes), instead of dropping it.
+    bool catchup_disengaged;
+    // Exponent of the game's stick response curve (1 = linear), inverted so
+    // the turn speed the game produces is the one RWS asks for.
+    float curve;
+    // Edge boost: how long the stick must be at full deflection before the
+    // game starts adding boost_dps, and how long it takes to reach all of it.
+    float boost_delay_s;
+    float boost_ramp_s;
+} GyroStickConfig;
+
 typedef struct Gyro_struct Gyro;
 struct Gyro_struct {
     bool (*is_engaged) (Gyro *self);
@@ -34,6 +100,9 @@ struct Gyro_struct {
     void (*config_x) (Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens);
     void (*config_y) (Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens);
     void (*config_z) (Gyro *self, float min, float max, Actions neg, Actions pos, float sens, float stick_sens);
+    void (*config_stick_turn) (Gyro *self, GyroStickAxis x, GyroStickAxis y, GyroStickConfig config);
+    void (*config_vdamp) (Gyro *self, float strength, float start_dps);
+    void (*config_stick_mix) (Gyro *self, GyroStickMix mix);
     GyroMode mode;
     GyroSpace space;
     // Low-speed smoothing knee (hssnf) on the incremental mouse output: the
@@ -67,6 +136,18 @@ struct Gyro_struct {
     float stick_sens_x;
     float stick_sens_y;
     float stick_sens_z;
+    // Gyro-to-stick by RWS. An axis with a zero turn speed keeps the
+    // stick_sens_* percent deflection.
+    GyroStickAxis stick_x;
+    GyroStickAxis stick_y;
+    GyroStickConfig stick;
+    // Vertical dampening during fast horizontal rotation: strength in [0,1]
+    // (zero is off), the horizontal speed (dps) where it starts, and the
+    // current dampening level in [0,1].
+    float vdamp_strength;
+    float vdamp_start_dps;
+    float vdamp_level;
+    GyroStickMix stick_mix;
 };
 
 Gyro Gyro_ (
@@ -78,3 +159,8 @@ Gyro Gyro_ (
 
 void gyro_update_sensitivity();
 void gyro_invert_x_set(bool inverted);
+GyroStickMixAxis gyro_stick_mix_axis_from_ctrl(CtrlGyroStickMixAxis ctrl);
+void gyro_stick_mix_preset_select(uint8_t index);
+void gyro_stick_mix_preset_clear();
+void gyro_stick_mix_preset_reload();
+int8_t gyro_stick_mix_preset_get();

@@ -19,3 +19,9 @@ limited to workflow hints that don't belong in user-facing docs.
   readme. Flashing and runtime behavior need real hardware (`make load`,
   `make session`) — say so instead of guessing when a change can only be
   verified on-device.
+- After every firmware change, once it builds, archive it for both boards
+  (Pico 2 and RP2350-Zero, 1000 Hz) with `sh scripts/archive_builds.sh
+  <label> "<summary>"`, where `<label>` is a short kebab-case tag naming the
+  feature/work (e.g. `turn-buttons`). Builds land in
+  `/home/bryan/alpakka-lite-firmware-builds/{pico2,pico2-zero}/` (see
+  "Archiving builds" in the readme). Report the archived paths.

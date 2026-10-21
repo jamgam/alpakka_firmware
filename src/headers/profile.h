@@ -66,18 +66,11 @@ struct Profile_struct {
     Dhat dhat;
     Rotary rotary;
     Gyro gyro;
+    // Game's mouse counts per degree for MOUSE_TURN_LEFT/RIGHT, from the gyro
+    // section's counts per 360 (0 = not configured, turns do nothing).
+    float turn_counts_per_degree;
 };
 Profile Profile_ ();
-
-// Per-tick breakdown of Profile__report, in microseconds, used to spot which
-// input group is responsible when a loop tick overruns its budget.
-typedef struct {
-    uint32_t buttons;
-    uint32_t thumbsticks;
-    uint32_t gyro;
-    uint32_t extras;
-} ProfileReportSectionTimes;
-extern ProfileReportSectionTimes profile_report_section_times;
 
 void profile_init();
 void profile_report_active();

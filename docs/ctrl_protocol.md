@@ -53,6 +53,9 @@ PROFILE_OVERWRITE | 12
 GYRO_STREAM | 13
 PASSTHROUGH_SET | 14
 PASSTHROUGH_STREAM | 15
+STICK_MIX_PRESET_GET | 16
+STICK_MIX_PRESET_SET | 17
+STICK_MIX_PRESET_SHARE | 18
 
 ### Procedure index
 Procedure index as defined in [hid.h](/src/headers/hid.h).
@@ -71,6 +74,27 @@ Custom procedures added by this firmware (mirrored in the app's `hid.ts`):
 | PROC_LAYER_TOGGLE_1    | PROC_INDEX + 48 | Bindable: latch profile layer 1 on, or back off if it is already on. |
 | PROC_LAYER_TOGGLE_2    | PROC_INDEX + 49 | Bindable: latch profile layer 2. |
 | MOUSE_SCROLL_FLICK_DOWN | PROC_INDEX + 53 (255) | Bindable: scroll wheel "flick" down (see Scroll flick actions below). Named as a mouse action (it pairs with `MOUSE_SCROLL_FLICK_UP`), but implemented as a procedure because it was the last unused index in the entire action space — the mouse range was already full. |
+
+### Stick mix preset actions
+`STICK_MIX_PRESET_1`~`STICK_MIX_PRESET_16` (in [hid.h](/src/headers/hid.h),
+mirrored in the app's `hid.ts`) are bindable actions that select a global
+stick mix preset (see Stick mix presets). There is no procedure index left, so
+they are carved from the keyboard range, from the indexes above 115 this
+firmware never defines: presets 1~11 are 116~126 (HID usages 0x74~0x7E,
+Execute..Find) and presets 12~16 are 130~134 (after the volume keys). The
+keyboard report only scans indexes up to 115, so they cannot reach the host.
+These were the last 16 such indexes (153 aside; 1~2 were later taken by the
+turn actions below, and 153 by `IMU_FUSION_CYCLE`).
+
+### IMU fusion cycle action
+`IMU_FUSION_CYCLE` (153, in [hid.h](/src/headers/hid.h), mirrored in the app's
+`hid.ts`) is a bindable action that steps the `IMU_FUSION` config to the next
+mode (3 wraps to 0), saves it, and pushes the new value to the app, for A/B
+testing gyro modes without opening the app. Like the stick mix preset
+actions it is carved from the keyboard range (after `KEY_LANG_9`), never
+reaches the keyboard report, and release does nothing.
+`hid_press` intercepts them before the HID state matrix; release does
+nothing.
 
 ### Scroll flick actions
 `MOUSE_SCROLL_FLICK_UP` (`MOUSE_INDEX + 11`, in [hid.h](/src/headers/hid.h))
@@ -133,12 +157,70 @@ modifiers set.
 | SCROLL_BUTTONS            | 12
 | ACTIVE_PROFILE            | 13
 | PROFILE_LAYERS            | 14
+| STICK_MIX_PRESET_ACTIVE   | 15
+| IMU_FUSION                | 16
+| USB_SOF_LOCK              | 17
+| USB_MOUSE_ENDPOINT        | 18
 
 `LOG_MASK` payload: preset byte is a bitmask, `LOG_BASIC` (0) plus any of
-`LOG_USB` (1), `LOG_TOUCH_SENS` (2), `LOG_WIRELESS` (4), `LOG_PASSTHROUGH` (8,
-Alpakka Lite: raw DS4 passthrough report fields, e.g. touchpad click/touch
-points, logged from `ds4_report_parse`). Off by default; the app's log panel
-toggles bits so verbose logging doesn't cost anything in normal use.
+`LOG_USB` (1), `LOG_TOUCH_SENS` (2), `LOG_WIRELESS` (4). Off by default;
+the app's log panel toggles bits so verbose logging doesn't cost anything in normal use.
+
+`IMU_FUSION` payload: preset byte is the gyro range / fusion mode
+(`ImuFusion` in [imu.h](/src/headers/imu.h)), no values:
+
+| Mode | Gyro ranges | Output |
+| - | - | - |
+| 0 (default) | IMU0 ±500 dps, IMU1 ±125 dps | Crossfade on speed (original dual gyro) |
+| 1 | Both ±500 dps | Per-axis average |
+| 2 | Both ±1000 dps | Per-axis average |
+| 3 | Both ±2000 dps | Per-axis average |
+
+Out-of-range values (including configs saved before the field existed) mean
+0. A change applies live: the chips switch range, the stored calibration is
+rescaled (it is always measured in mode 0), and a noise measurement starts:
+after 0.5 s, 2 s of continuous gyro output (the gyro is only read while
+engaged, and a gap restarts the window) is logged as per-axis standard deviation in
+dps for the fused output and each chip alone, or discarded if the controller
+moved. Setting the active mode again re-runs the measurement. Pushed
+unsolicited when changed on the controller (`IMU_FUSION_CYCLE`, below).
+
+`USB_SOF_LOCK` payload: preset byte is 0 (free-running 1 kHz tick, default)
+or 1 (tick locked to the USB start-of-frame), no values. Other values mean 0.
+Applies live. When locked, each tick starts a fixed lead before the next
+frame start, so its HID report is armed just before the host's next poll;
+the lead covers the slowest tick-to-arm time plus 100 &micro;s (within
+150&ndash;800 &micro;s), raised as soon as a tick runs longer and lowered to the
+last second's slowest at the end of each second. Only active wired with a 1000 Hz tick
+and while frames arrive; otherwise the regular schedule runs. With the
+`LOG_USB` mask, the firmware logs once per second in both modes:
+
+```
+USB: frame lock=1 lead=513 reports=1000 busy=0 (first at tick -1) before frame=98-222 us, tick-to-arm max=413 us (sync=1 passthrough=2 profile=402 hid=12)
+```
+
+`before frame` is how long armed reports waited for the next frame start
+(steady when locked, spread over 0&ndash;1000 &micro;s when free-running), `busy` the
+ticks whose report found the endpoint still busy and was held back a tick
+(`first at tick` is the tick of the second, 0&ndash;999, with the first one;
+the line is printed at the end of tick 999, so busy at tick 0&ndash;2 is likely
+the log line itself delaying the next tick).
+The parenthesis splits the slowest tick-to-arm into the main loop sections
+(`config_sync`, passthrough input, profile report, HID report).
+
+`USB_MOUSE_ENDPOINT` payload: preset byte is 0 (mouse shares the HID
+interface with the keyboard and, in generic mode, the gamepad; default) or 1
+(mouse on its own HID interface and endpoint), no values. Other values mean
+0. Setting a different value writes the config and restarts the controller,
+since it changes the USB descriptors. With 1, the mouse report (still report
+id `REPORT_MOUSE`) goes on an extra HID interface appended after the others
+(interface 2 in generic mode, 3 in XInput mode, endpoint `0x85`), so the
+WebUSB and XInput interface numbers are unchanged; `bcdDevice` becomes
+`0x0115` so Windows does not reuse the descriptors it cached for the shared
+layout. The mouse is then sent every tick it has data, instead of competing
+with keyboard and gamepad reports for the shared endpoint's one report per
+frame, and the `USB_SOF_LOCK` stats (`busy`, `before frame`) follow the mouse
+endpoint.
 
 `GYRO_ACCEL_CURVE` payload: preset byte is the mode (0 = off, 1 = linear ramp),
 followed by 6 value bytes: slow multiplier &times;10, fast multiplier &times;10,
@@ -163,6 +245,19 @@ index of the profile currently active on the controller, encoded as a profile
 index (layer in the high nibble, see Profile layers). Besides answering
 `CONFIG_GET`, the firmware pushes it unsolicited whenever the user switches
 profiles or layers on the controller.
+
+`STICK_MIX_PRESET_ACTIVE` is share-only: the preset byte is the stick mix
+preset in use, 1-based (1~16), or 0 for the active profile's own stick mix
+(see Stick mix presets). Besides answering `CONFIG_GET`, the firmware pushes
+it unsolicited whenever it changes: a preset action, or a profile switch
+clearing the preset.
+
+Config shares are queued per key (a bitmask of pending keys, sent lowest
+first), so a `CONFIG_GET` answer is never overwritten by an unsolicited push,
+nor by another `CONFIG_GET` that arrives before it is sent; the
+`ACTIVE_PROFILE` and `STICK_MIX_PRESET_ACTIVE` pushes of one profile switch
+both go out. The firmware still answers one section and one stick mix preset
+at a time, and the app runs its request/response exchanges one at a time.
 
 `PROFILE_LAYERS` is share-only: the preset byte is how many layers per profile
 this firmware build stores (`CFG_PROFILE_LAYERS`, at least 1). The app uses it
@@ -236,8 +331,41 @@ key predates layers and has one layer per profile.
 | EXTRA_BUTTONS    | 62
 | EXTRA_BUTTONS_AUX | 63
 
+### Turn actions
+`MOUSE_TURN_LEFT` (`1`) and `MOUSE_TURN_RIGHT` (`2`) (in
+[hid.h](/src/headers/hid.h), mirrored in the app's `hid.ts`) are a "flick
+stick" on a button: each press turns the in-game camera left/right by a set
+angle, sent as mouse X counts. With the action space full, they are carved
+from HID keyboard usages 1~2 (ErrorRollOver, POSTFail), which are error codes
+rather than real keys; `hid_press` intercepts them before the HID state
+matrix, so they never reach the keyboard report, and release does nothing.
+
+The angle and smoothing are per button, in two bytes carved from former
+padding (so profiles saved before they existed read as 0):
+
+- `CtrlButton.turn_angle` (and `CtrlExtraButton.turn_angle`): degrees,
+  0 = `CFG_TURN_DEFAULT_ANGLE` (90). The app offers 1~180.
+- `CtrlButton.turn_time` (and `CtrlExtraButton.turn_time`): smoothing time
+  in `CTRL_TURN_TIME_FACTOR` (5 ms) steps, 0 = instant (the whole turn in
+  the next report). Smoothing uses the same exponential decay as the
+  thumbstick flick stick (`calc_flick_time` in thumbstick/rotation.c): fast
+  at first, coasting to a stop, with the tail flushed once under one count
+  so the total angle is exact.
+
+Degrees convert to counts with the profile's gyro `rws_counts_per_360` (see
+Gyro settings section data), whether or not gyro RWS itself is enabled; with
+it at 0 the action does nothing. Presses during an unfinished turn add to it.
+The angle comes from the button whose report fires the action
+(`button_reporting`). Turns fired from anything else (rotary, macros, and
+delayed alarms such as a Sequence second click) use the default angle,
+instant. Like any mouse output, it only reaches the game when the active
+protocol reports a mouse.
+
 ### Section data
 Section structs as defined in [ctrl.h](/src/headers/ctrl.h).
+
+`CtrlButton` ends with `sequence_delay` (offset 55, see Sequence modifier),
+`turn_angle` (56) and `turn_time` (57) (see Turn actions).
 
 The meta section (58 bytes) carries, after the 24-byte name and the
 control/version bytes, a `scroll_override` byte at offset 28: how the Alpakka
@@ -251,7 +379,11 @@ backwards compatibility; still stored in profiles/config.
 
 The `EXTRA_BUTTONS` section (Alpakka Lite) holds the 7 physical modded
 buttons as 8-byte entries: mode byte (0 = unbound, does nothing; otherwise
-ButtonMode bits), 4 action bytes, 3 reserved bytes. Entries per column run
+ButtonMode bits), 4 action bytes, 1 sequence delay byte (same meaning as
+`CtrlButton.sequence_delay`, for the Sequence modifier; 0 in profiles saved
+before it was carved from the reserved bytes), then `turn_angle` and
+`turn_time` bytes (same meaning as in `CtrlButton`, see Turn actions; 0 in
+profiles saved before they were carved from the reserved bytes). Entries per column run
 bottom to top physically: left column (dpad left, scroll down, dpad up,
 select 2 = EL4 to EL1), then right column (scroll up, dpad right, start 2 =
 ER3 to ER1). Each switch does only what this section binds it to -- there is
@@ -267,7 +399,8 @@ The `EXTRA_BUTTONS_AUX` section (Alpakka Lite) is the companion to
 secondary (hold) and terciary (double press) action groups, 4 bytes each.
 Together with the ButtonMode bits in the `EXTRA_BUTTONS` mode byte this
 gives extra buttons the same behaviors as regular buttons (hold, double,
-immediate, long, sticky). All-zero in profiles saved before the section
+immediate, long, sticky, flick, sequence -- Sequence's second click uses the
+secondary group here, as on regular buttons). All-zero in profiles saved before the section
 existed, which reads back as plain press-only bindings.
 
 ## Log message
@@ -402,6 +535,30 @@ which is Local space.
 | 5 | RWS vertical | RWS ×20 (0.05 steps) |
 | 6~9 | Counts per 360° | uint32 little-endian |
 | 10 | Smoothing | Low-speed knee threshold, dps ×2 (0.5 steps). 0 = off |
+| 11~12 | Stick turn speed horizontal | Game's turn speed at full stick deflection, dps, uint16 little-endian. 0 = off |
+| 13~14 | Stick turn speed vertical | Same, for the vertical axis |
+| 15 | Stick angle catch-up | 0 = off, 1 = on |
+| 16 | Stick response curve | Game's curve exponent ×10 (turn speed = deflection^exponent). 0 = linear |
+| 17~18 | Stick edge boost horizontal | Game's extra turn speed at the edge, dps, uint16 little-endian. 0 = off |
+| 19~20 | Stick edge boost vertical | Same, for the vertical axis |
+| 21 | Stick edge boost delay | Time at full deflection before the boost starts, 10 ms steps |
+| 22 | Stick edge boost ramp | Time for the boost to ramp from zero to full, 10 ms steps. 0 = instant |
+| 23 | Stick catch-up while disengaged | 0 = drop pending catch-up on disengage, 1 = keep paying it out |
+| 24 | Vertical dampening strength | Percent (0~100) the vertical is reduced during fast horizontal rotation. 0 = off |
+| 25 | Vertical dampening start | Horizontal speed where dampening starts, 5 dps steps; full strength at twice it |
+| 26 | Stick mix button | 1 + extra button slot (1 = EL4 .. 7 = ER1, `SECTION_EXTRA_BUTTONS` order). 0 = off |
+| 27~34 | Stick mix horizontal | Stick mix axis (below), + = right |
+| 35~42 | Stick mix vertical | Stick mix axis (below), + = down |
+
+Stick mix axis (8 bytes):
+
+| Offset | Field | Values |
+| - | - | - |
+| 0 | Unit | 0 = percent of full right stick deflection, 1 = dps of in-game turn |
+| 1~2 | Start | int16 little-endian, 0.1 steps of the unit (0.1% or 0.1 dps) |
+| 3~4 | End | Same, ramp target |
+| 5~6 | Ramp time | ms, uint16 little-endian. 0 = no ramp (constant start value) |
+| 7 | Ramp curve | 0 = linear, 1 = accelerating (t²), 2 = decelerating (1 − (1 − t)²) |
 
 World and Player use the accelerometer-derived gravity direction. World maps
 both mouse axes to gravity-defined axes; Player keeps local pitch and combines
@@ -432,6 +589,50 @@ mouse delta, so the knee stays at the same physical rotation speed when either
 of those changes. It applies only to axes mapped to mouse movement, not to
 gamepad axes.
 
+Vertical dampening (bytes 24~25) calms wrist wobble that leaks into the
+vertical aim during fast horizontal turns and flicks. In the incremental
+modes, the vertical angular speed (after the coordinate-space transform, so
+it applies to mouse and stick output alike) is scaled by
+`1 - strength × level`. The level ramps from 0 at the start speed to 1 at
+twice the start speed of horizontal rotation; it rises instantly and eases
+off over `CFG_GYRO_VDAMP_RELEASE_MS`, so the wobble as a flick stops is
+damped too. Slow aiming below the start speed is unaffected. Zero strength is
+off, which is what profiles saved before these bytes existed read.
+
+Stick mix (bytes 26~42) mixes a stick movement into the gyro output while an
+extra button is held, for example a pull down against recoil, set separately
+for the horizontal and vertical axis. It applies only while the gyro reports
+incrementally — always-on, or touch modes while engaged — and not in
+`AXIS_ABSOLUTE` or while disengaged. The button is read from the physical
+switch, so it works regardless of (and in addition to) that extra button's own
+binding; bind it to nothing for a mix-only button. Zero button is off, which is
+what profiles saved before these bytes existed read. Alpakka Lite only (the
+extra buttons do not exist on other devices).
+
+Each axis has its own unit:
+
+- Percent: a right stick deflection (RX / RY), summed with every other right
+  stick input that tick (gyro-to-stick, thumbstick) and clamped to the stick
+  range. It is added after the RWS turn, so it is not banked as angle
+  catch-up. Values beyond ±100% are clamped.
+- Dps: an in-game turn speed, added to the turn the gyro asks for in
+  gyro-to-stick by RWS (see below) before saturation, catch-up and the game
+  curve inversion, so it turns the camera at that speed whatever the game's
+  curve, and composes correctly with the gyro turn. It goes out through the
+  gyro axis's own gamepad axis actions, so + is the axis's positive actions
+  (right / down with the usual mapping). It needs that axis's stick turn speed
+  (bytes 11~14) with RWS enabled; without it the axis does nothing. Like RWS,
+  it is exact only if the game has no stick deadzone.
+
+With a non-zero ramp time, the axis starts at its start value on the press and
+moves to its end value over the ramp time, then holds there until release; the
+next press starts over. The progress `t` (time since press / ramp time, clamped
+to 1) is shaped by the curve: linear `t`, accelerating `t²` (slow start, fast
+finish) or decelerating `1 − (1 − t)²` (fast start, slow finish). The ramp
+clock runs from the press whether or not the gyro is engaged, so engaging
+partway through picks up at the current point. A zero ramp time is the
+constant start value.
+
 ### Gyro axes mapped to gamepad axes
 
 A gyro axis in an incremental mode (any mode other than `AXIS_ABSOLUTE`) can
@@ -439,9 +640,89 @@ be assigned a gamepad axis action, for games without mouse input. The stick
 deflection is the angular speed as a fraction of
 `CFG_GYRO_STICK_FULL_SCALE_DPS`, scaled by the axis sens percent — derived
 from the angular speed rather than the mouse delta, so it does not depend on
-the mouse DPI preset or the build's tick frequency. RWS and the gyro
-acceleration curve are mouse-count quantities and do not apply; the per-axis
-sens percent is used even when RWS is enabled.
+the mouse DPI preset or the build's tick frequency. The gyro acceleration
+curve and the smoothing knee do not apply.
+
+#### Gyro-to-stick by RWS (bytes 11~15)
+
+When RWS is enabled (byte 3) and an axis's stick turn speed is non-zero, the
+X (horizontal) / Y (vertical) gamepad axis output follows RWS instead of the
+sens percent, the way Steam Input's gyro-to-joystick does: the in-game turn
+wanted this tick is the physical rotation × RWS, and the deflection is that
+turn divided by what the game turns per tick at full deflection (the turn
+speed). Counts per 360° is not needed for this. Z, and axes with a zero turn
+speed, keep the percent of `CFG_GYRO_STICK_FULL_SCALE_DPS`.
+
+That fraction is a turn speed; the firmware turns it into a deflection by
+inverting the game's stick response curve (byte 16), modelled as a power
+curve: turn speed = deflection^exponent, in `CTRL_GYRO_STICK_CURVE_FACTOR`
+(0.1) steps. Zero, the default, is linear (Apex, for example); 20 is quadratic
+and 30 cubic. RWS is exact only if the curve matches the game's and the game
+has no stick deadzone.
+
+Angle catch-up (byte 15): rotating faster than the game can turn saturates the
+stick. With catch-up on, the surplus in-game angle is banked and paid out by
+keeping the stick deflected on the following ticks, so the camera still ends up
+at the full angle, just later. Rotating back the other way cancels banked
+angle first. The bank is capped at `CFG_GYRO_STICK_CATCHUP_MAX_DEG`, and
+cleared when the profile is reloaded. When the gyro is disengaged (touch
+modes), the bank is dropped by default, so ratcheting leaves the stick
+centered. With byte 23 set, it keeps being paid out while disengaged instead,
+so a flick followed by lifting off still lands on the full angle; any new
+rotation is ignored until the gyro is engaged again.
+
+Edge boost (bytes 17~22): some games (Apex's extra yaw/pitch, for example)
+add turn speed once the stick has been held at full deflection for a delay,
+ramping in over a ramp time. The firmware keeps its own copy of that timer per
+axis — restarted whenever the stick leaves the edge or changes direction — and
+credits each full-deflection tick with the base speed plus the reached part of
+the boost. So RWS and catch-up stay exact with the boost, and catch-up pays out
+faster once it kicks in. A turn between the base and boosted speed cannot be
+matched — the game only offers the base speed below the edge and the boosted
+one at it — so the stick stays at the edge and the camera runs ahead of RWS
+until the turn slows below the base speed; the overshoot is dropped. (Paying
+it back would mean dropping off the edge on alternate ticks, which the game,
+sampling the stick once per frame, sees as jitter, and it would keep
+restarting the game's boost timer.) The model is only exact if the delay and
+ramp match the game's.
+
+Profiles saved before these bytes existed read zero, which keeps the legacy
+percent deflection.
+
+## Stick mix presets
+
+Sixteen global stick mix presets (`STICK_MIX_PRESETS`), stored in the device
+config and shared by all profiles. Each is a `CtrlStickMixPreset` (30 bytes):
+
+| Offset | Field | Values |
+| - | - | - |
+| 0~13 | Name | ASCII, zero-padded, not null-terminated when all 14 bytes are used |
+| 14~21 | Horizontal | Stick mix axis (see Gyro settings section data) |
+| 22~29 | Vertical | Stick mix axis |
+
+Binding `STICK_MIX_PRESET_N` and pressing it makes preset N replace the active
+profile's own stick mix axes (both of them) until another preset is selected
+or the profile changes, which returns to the profile's own. It is not a
+toggle: selecting the preset already in use does nothing. Profile layers keep
+the active preset. The trigger button, and whether the gyro is active, still
+come from the profile's gyro settings: with no stick mix button set in the
+profile, a preset does nothing. A never-edited preset is all zeros, so it
+mixes nothing. Presets are kept in the config block past the original 256
+bytes (`NVM_CONFIG_SIZE` is 768), behind a `NVM_CONTROL_BYTE` header, so
+configs saved before they existed start with empty presets; a preset slot
+still reading erased flash (first name byte 0xFF, which UTF-8 never
+produces), as slots added by raising the count do, is emptied on load.
+
+### Stick mix preset GET message
+Request one preset. Payload: preset index (0~15). Answered with a SHARE.
+
+### Stick mix preset SET message
+Overwrite one preset. Payload: preset index (0~15), then the 30 preset bytes.
+Takes effect immediately if it is the active preset, and is saved with the
+config. Answered with a SHARE of the preset as confirmation.
+
+### Stick mix preset SHARE message
+Payload: preset index (0~15), then the 30 preset bytes.
 
 ## Profile OVERWRITE message
 Replaces a controller profile with a profile from another slot or default profile.
@@ -567,7 +848,7 @@ Direction: `Controller` <- `App`
 
 ## Passthrough STREAM message
 Live snapshot of an external passthrough gamepad (e.g. a Tegenaria Lite in
-DS4 mode) and how it currently resolves onto the active profile's virtual
+XInput mode) and how it currently resolves onto the active profile's virtual
 button/stick state. For the app's passthrough tester page. Unlike the gyro
 stream this has no on-controller use, so there is no bindable procedure for
 it — only `PASSTHROUGH_SET` starts/stops it. Sent once per report tick while
@@ -579,7 +860,7 @@ Direction: `Controller` -> `App`
 | Byte 0  | 1         | 2                | 3            | 4~15  | 16~17         | 18   | 19~26 | 27 |
 | -       | -         | -                | -            | -     | -             | -    | -     | -  |
 | Version | Device Id | Message type     | Payload size | Payload | Payload     | Payload | Payload | Payload
-|         |           | PASSTHROUGH_STREAM | 24         | INPUT | OUTPUT BUTTONS 1 | OUTPUT BUTTONS 2 | OUTPUT STICKS | EXTRA BUTTONS
+|         |           | PASSTHROUGH_STREAM | 31         | INPUT | OUTPUT BUTTONS 1 | OUTPUT BUTTONS 2 | OUTPUT STICKS | EXTRA BUTTONS | ROTARY STEPS | ROTARY DIAGNOSTICS
 
 - **INPUT** (12 bytes): `passthrough_input_t` (`src/headers/passthrough.h`)
   verbatim — the raw parsed state of the passthrough gamepad, before any
@@ -620,6 +901,22 @@ Direction: `Controller` -> `App`
   included here purely for the app's passthrough tester page, so a tester
   can see these switches too while probing a passthrough device, even
   though they have nothing to do with passthrough.
+- **ROTARY STEPS** (int16): running count of scroll wheel (rotary encoder)
+  steps decoded by `src/rotary.c` (`rotary_get_steps()`), +1 per step up and
+  -1 per step down, wrapping. Counted when the decoder emits a step, whether
+  or not the active profile binds anything to the rotary. A counter rather
+  than a per-packet delta so steps landing between the throttled (~60 Hz)
+  packets are not lost; the app diffs consecutive values. Always 0 on builds
+  with no rotary pins (e.g. the RP2350-Zero). Like EXTRA BUTTONS, a tester
+  page convenience unrelated to passthrough.
+- **ROTARY DIAGNOSTICS** (5 bytes, `rotary_get_diagnostics()`,
+  `src/rotary.c`): byte 0 = pin levels sampled at send time (bit 0 = B raw,
+  bit 1 = A raw, bit 2 = B debounced, bit 3 = A debounced; 1 = high, i.e.
+  contact open with the pull-up); bytes 1/2 = A/B debounced level change
+  counts; bytes 3/4 = A/B raw edge counts from the edge interrupt, bounce
+  included. Counters are uint8 and wrap. For characterising an encoder on the
+  tester page (resting levels, changes per notch, bounce). All 0 on builds
+  with no rotary pins.
 
 ## Quick calibration (`PROC_CALIBRATE_QUICK`)
 

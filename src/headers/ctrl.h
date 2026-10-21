@@ -14,9 +14,16 @@
 #define CTRL_STICK_FLICK_TIME_FACTOR 5
 #define CTRL_GYRO_RWS_FACTOR 0.05
 #define CTRL_GYRO_SMOOTHING_FACTOR 0.5  // Threshold step, in dps.
+#define CTRL_GYRO_STICK_CURVE_FACTOR 0.1  // Response curve exponent step.
+#define CTRL_GYRO_STICK_BOOST_TIME_FACTOR 10  // Edge boost delay/ramp step, ms.
+#define CTRL_GYRO_VDAMP_START_FACTOR 5  // Vertical dampening start step, dps.
+// Stick mix value step: 0.1% of full deflection, or 0.1 dps of in-game turn.
+#define CTRL_GYRO_STICK_MIX_FACTOR 0.1
 // CtrlButton.sequence_delay wire byte -> ms, for the ButtonMode SEQUENCE
 // modifier's gap between its two clicks.
 #define CTRL_SEQUENCE_DELAY_FACTOR 10
+// CtrlButton.turn_time wire byte -> ms, for MOUSE_TURN_LEFT/RIGHT smoothing.
+#define CTRL_TURN_TIME_FACTOR 5
 
 // Profile layers (custom Alpakka Lite extension). Every message that carries a
 // profile index (SECTION_GET / SECTION_SET / SECTION_SHARE, PROFILE_OVERWRITE,
@@ -56,6 +63,10 @@ typedef enum Ctrl_msg_type_enum {
     GYRO_STREAM,
     PASSTHROUGH_SET,
     PASSTHROUGH_STREAM,
+    // Custom Alpakka Lite extension: global stick mix presets.
+    STICK_MIX_PRESET_GET,
+    STICK_MIX_PRESET_SET,
+    STICK_MIX_PRESET_SHARE,
 } Ctrl_msg_type;
 
 typedef enum Ctrl_cfg_type_enum {
@@ -73,6 +84,10 @@ typedef enum Ctrl_cfg_type_enum {
     SCROLL_BUTTONS,
     ACTIVE_PROFILE,
     PROFILE_LAYERS,
+    STICK_MIX_PRESET_ACTIVE,
+    IMU_FUSION,
+    USB_SOF_LOCK,
+    USB_MOUSE_ENDPOINT,
 } Ctrl_cfg_type;
 
 typedef enum CtrlSectionType_enum {
@@ -179,7 +194,13 @@ typedef struct __packed _CtrlButton {
     // CTRL_SEQUENCE_DELAY_FACTOR steps. Carved from former padding, so
     // profiles saved before this field existed read as 0 (no delay).
     uint8_t sequence_delay;
-    uint8_t _padding[2];
+    // MOUSE_TURN_LEFT/RIGHT actions bound on this button: turn angle in
+    // degrees (0 = CFG_TURN_DEFAULT_ANGLE), and the time the turn is
+    // smoothed over, in CTRL_TURN_TIME_FACTOR steps (0 = instant). Carved
+    // from former padding, so profiles saved before these fields existed
+    // read as the default angle, instant.
+    uint8_t turn_angle;
+    uint8_t turn_time;
 } CtrlButton;
 
 typedef struct __packed _CtrlRotary {
@@ -248,6 +269,35 @@ typedef struct __packed _CtrlDaisy {
     uint8_t _padding[26];
 } CtrlDaisy;
 
+// One axis of the gyro stick mix (see CtrlGyro.stick_mix_button).
+typedef struct __packed _CtrlGyroStickMixAxis {
+    // GyroStickMixUnit: 0 = percent of full right stick deflection, 1 = dps
+    // of in-game turn through gyro-to-stick by RWS.
+    uint8_t unit;
+    // Start and end values, int16 little-endian in CTRL_GYRO_STICK_MIX_FACTOR
+    // steps, + = right (horizontal) / down (vertical).
+    uint8_t start[2];
+    uint8_t end[2];
+    // Ramp from start (at the press) to end over this time (ms, uint16
+    // little-endian), shaped by GyroStickMixCurve, then held at end. Zero is
+    // no ramp: a constant start value.
+    uint8_t ramp_ms[2];
+    uint8_t curve;
+} CtrlGyroStickMixAxis;
+
+// Global stick mix presets (stored in the device config, shared by all
+// profiles), selected at runtime with the STICK_MIX_PRESET_* actions. A
+// preset replaces the profile's own stick mix axes; the trigger button stays
+// the profile's.
+#define STICK_MIX_PRESETS 16
+#define STICK_MIX_PRESET_NAME_LEN 14
+
+typedef struct __packed _CtrlStickMixPreset {
+    char name[STICK_MIX_PRESET_NAME_LEN];  // Not null-terminated when full.
+    CtrlGyroStickMixAxis x;  // Horizontal.
+    CtrlGyroStickMixAxis y;  // Vertical.
+} CtrlStickMixPreset;
+
 typedef struct __packed _CtrlGyro {
     // Must be packed (58 bytes).
     uint8_t mode;
@@ -270,7 +320,48 @@ typedef struct __packed _CtrlGyro {
     // this field existed (and firmware defaults) come up with the knee
     // disabled.
     uint8_t smoothing;
-    uint8_t _padding[47];
+    // Gyro-to-stick turn speed: the game's camera turn speed at full stick
+    // deflection, in degrees per second (uint16 little-endian), horizontal
+    // and vertical. When non-zero and RWS is enabled, gyro axes mapped to a
+    // gamepad axis deflect the stick so the in-game turn matches RWS. Zero
+    // keeps the legacy percent-of-full-scale deflection.
+    uint8_t stick_turn_speed_x[2];
+    uint8_t stick_turn_speed_y[2];
+    // Angle catch-up: rotation faster than the game can turn is banked and
+    // paid out by holding the stick deflected afterwards. 0 = off.
+    uint8_t stick_catchup;
+    // The game's stick response curve, as the exponent of a power curve
+    // (turn speed = deflection ^ exponent), in CTRL_GYRO_STICK_CURVE_FACTOR
+    // steps. Zero is linear, same as 1.0.
+    uint8_t stick_curve;
+    // Edge boost: extra turn speed (dps, uint16 little-endian) the game adds
+    // once the stick is held at full deflection for the delay, ramping in
+    // over the ramp time (both in CTRL_GYRO_STICK_BOOST_TIME_FACTOR ms
+    // steps). Zero extra speed is off.
+    uint8_t stick_boost_x[2];
+    uint8_t stick_boost_y[2];
+    uint8_t stick_boost_delay;
+    uint8_t stick_boost_ramp;
+    // Keep paying out angle catch-up while the gyro is disengaged (touch
+    // modes). 0 = drop the pending turn on disengage.
+    uint8_t stick_catchup_disengaged;
+    // Vertical dampening: while the horizontal rotation is fast, scale the
+    // vertical down by up to this percent, to calm wrist wobble during
+    // horizontal flicks. Zero is off.
+    uint8_t vdamp_strength;
+    // Horizontal speed at which vertical dampening starts, in
+    // CTRL_GYRO_VDAMP_START_FACTOR dps steps; full strength at twice it.
+    uint8_t vdamp_start;
+    // Stick mix: while this extra button is held and the gyro is active
+    // (incremental modes, engaged), mix a stick movement into the gyro
+    // output, e.g. to pull down against recoil, set per axis (horizontal,
+    // vertical). The button is 1 + its SECTION_EXTRA_BUTTONS slot (1 = EL4 ..
+    // 7 = ER1); zero is off. It reads the physical switch, independently of
+    // the button's own binding.
+    uint8_t stick_mix_button;
+    CtrlGyroStickMixAxis stick_mix_x;
+    CtrlGyroStickMixAxis stick_mix_y;
+    uint8_t _padding[15];
 } CtrlGyro;
 
 typedef struct __packed _CtrlGyroAxis {
@@ -304,7 +395,13 @@ typedef struct __packed _CtrlMacro {
 typedef struct __packed _CtrlExtraButton {
     uint8_t mode;  // 0 = inherit stock behavior, else ButtonMode bits.
     uint8_t actions[4];
-    uint8_t _reserved[3];
+    // Same as CtrlButton.sequence_delay (ButtonMode SEQUENCE). Carved from
+    // former reserved bytes, so profiles saved before it existed read as 0.
+    uint8_t sequence_delay;
+    // Same as CtrlButton.turn_angle/turn_time. Carved from former reserved
+    // bytes.
+    uint8_t turn_angle;
+    uint8_t turn_time;
 } CtrlExtraButton;
 
 typedef struct __packed _CtrlExtraButtons {
@@ -351,5 +448,6 @@ Ctrl ctrl_log(uint8_t* offset_ptr, uint8_t len);
 Ctrl ctrl_status_share();
 Ctrl ctrl_config_share(uint8_t index);
 Ctrl ctrl_section_share(uint8_t profile_index, uint8_t section_index);
+Ctrl ctrl_stick_mix_preset_share(uint8_t index);
 
 void ctrl_config_set(Ctrl_cfg_type key, uint8_t preset, uint8_t values[6]);

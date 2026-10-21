@@ -16,7 +16,7 @@
 #define CFG_TUD_VENDOR_RX_BUFSIZE 64
 #define CFG_TUD_VENDOR_TX_BUFSIZE 64
 
-#define CFG_TUD_HID 1
+#define CFG_TUD_HID 2  // Shared HID, plus the optional mouse-only HID.
 #define CFG_TUD_CDC 0
 #define CFG_TUD_MSC 0
 #define CFG_TUD_MIDI 0
@@ -29,18 +29,24 @@
     #define CFG_TUH_HUB                 0
     #define CFG_TUH_DEVICE_MAX          1
     #define CFG_TUH_XINPUT              2
-    #define CFG_TUH_HID                 1
 #endif
 
 #define ITF_HID 0
 #define ITF_WEBUSB 1
 #define ITF_XINPUT 2
+// The optional mouse-only HID interface (config usb_mouse_endpoint) goes
+// after the others, so their numbers (WebUSB, XInput) never change.
+#define ITF_MOUSE_GENERIC 2
+#define ITF_MOUSE_XINPUT 3
+#define HID_INSTANCE_SHARED 0  // TinyUSB HID instances follow interface order.
+#define HID_INSTANCE_MOUSE 1
 
 #define ADDR_HID_IN 0x86
 #define ADDR_WEBUSB_IN 0x83
 #define ADDR_WEBUSB_OUT 0x04
 #define ADDR_XINPUT_IN 0x81
 #define ADDR_XINPUT_OUT 0x02
+#define ADDR_MOUSE_IN 0x85
 
 #define STRING_VENDOR "Input Labs"
 
@@ -54,6 +60,8 @@
 #define STRING_HID "HID"
 #define STRING_WEBUSB "WEBUSB"
 #define STRING_XINPUT "XINPUT_GENERIC_CONTROLLER"
+#define STRING_MOUSE "MOUSE"
+#define STRING_INDEX_MOUSE 7
 
 #define MS_OS_VENDOR 0x17
 
@@ -79,6 +87,8 @@
     #define WEBUSB_ID  'X', 0, '0', 0, '0', 0, '8', 0, '0', 0
 #endif
 
+#define DESCRIPTOR_BCD_DEVICE_MOUSE_SPLIT 0x0115
+
 #define DESCRIPTOR_DEVICE \
     0x12,    /* .bLength */\
     0x01,    /* .bDescriptorType */\
@@ -89,7 +99,7 @@
     0x40,    /* .bMaxPacketSize0 */\
     0x0000,  /* .idVendor */\
     0x0000,  /* .idProduct */\
-    0x0114,  /* .bcdDevice */\
+    0x0114,  /* .bcdDevice (DESCRIPTOR_BCD_DEVICE_MOUSE_SPLIT when split) */\
     0x01,    /* .iManufacturer */\
     0x02,    /* .iProduct */\
     0x03,    /* .iSerialNumber */\
@@ -112,6 +122,17 @@
         HID_ITF_PROTOCOL_NONE,  /* Boot protocol */\
         report_size,            /* Report descriptor length */\
         ADDR_HID_IN,            /* Interface address */\
+        32,                     /* Endpoint buffer size */\
+        1                       /* Interface interval (ms) */\
+    )
+
+#define DESCRIPTOR_INTERFACE_MOUSE(itf, report_size) \
+    TUD_HID_DESCRIPTOR( \
+        itf,                    /* Interface index */\
+        STRING_INDEX_MOUSE,     /* String index */\
+        HID_ITF_PROTOCOL_NONE,  /* Boot protocol */\
+        report_size,            /* Report descriptor length */\
+        ADDR_MOUSE_IN,          /* Interface address */\
         32,                     /* Endpoint buffer size */\
         1                       /* Interface interval (ms) */\
     )

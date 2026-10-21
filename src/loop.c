@@ -5,6 +5,8 @@
 #include <pico/stdlib.h>
 #include <pico/time.h>
 #include <tusb.h>
+#include <device/dcd.h>
+#include <hardware/structs/usb.h>
 #if PICO_RP2350
     #include <hardware/structs/qmi.h>
 #endif
@@ -33,20 +35,20 @@ static DeviceMode device_mode = WIRED;
 static bool battery_low = false;
 static uint64_t system_clock = 0;
 
-// Per-tick breakdown of loop_controller_task, in microseconds. Only
-// populated for the sections that actually ran that tick (eg hid vs
-// wireless are mutually exclusive), used to spot which sub-task is
-// responsible when the tick overruns its budget.
-typedef struct {
-    uint32_t config_sync;
-    uint32_t passthrough;
-    uint32_t profile_report;
-    uint32_t hid_report;
-    uint32_t wireless;
-    uint32_t uart;
-    uint32_t board_led;
-} LoopSectionTimes;
-static LoopSectionTimes loop_section_times;
+// USB frame lock. The host collects a report once per USB frame (1 ms at Full
+// Speed). A free-running tick drifts against the host's frames, so a report
+// waits anywhere from 0 to 1 ms to be collected, and when two ticks land in
+// the same frame the second finds the endpoint busy and its movement goes out
+// with the next report. Locked, each tick starts a fixed lead before the next
+// frame start, so its report is armed just before every frame.
+static volatile uint32_t sof_us = 0;  // Last start-of-frame, from the USB IRQ.
+static bool sof_lock = false;
+static uint32_t sof_lead_us = SOF_LEAD_MAX_US;
+// Section end timestamps of the current tick, for the per-section maximums
+// in the USB stats line (to find what delays the report).
+static uint32_t mark_sync = 0;
+static uint32_t mark_passthrough = 0;
+static uint32_t mark_profile = 0;
 
 DeviceMode loop_get_device_mode() {
     return device_mode;
@@ -79,6 +81,115 @@ void wait_for_system_clock() {
         }
         sleep_ms(1);
     }
+}
+
+// Called from the USB interrupt via the XInput class driver (xinput.c).
+void __not_in_flash_func(loop_usb_sof)(uint8_t rhport, uint32_t frame_count) {
+    sof_us = time_us_32();
+}
+
+void loop_set_sof_lock(bool enabled) {
+    info("LOOP: USB frame lock=%i\n", enabled);
+    sof_lock = enabled;
+}
+
+// Keep the SOF interrupt enabled, checked every tick since TinyUSB disables
+// it when the host reconfigures the device. Enabled whether or not the lock
+// is on, so the stats compare both modes. No SOF consumer is registered with
+// usbd, so SOF events are not queued for tud_task.
+static void sof_keep_enabled() {
+    if (!(usb_hw->inte & USB_INTS_DEV_SOF_BITS)) dcd_sof_enable(0, true);
+}
+
+// Next tick start when locked: the lead before a frame start, and at least
+// half a frame after this tick started so no frame gets two ticks. False when
+// not locked or without recent frames (unplugged, suspended), then the regular
+// schedule applies.
+static bool sof_deadline(uint32_t start, absolute_time_t *deadline) {
+    if (CFG_TICK_INTERVAL_IN_US != USB_FRAME_US) return false;
+    if (!sof_lock || device_mode != WIRED) return false;
+    uint32_t sof = sof_us;
+    uint32_t now = time_us_32();
+    if (now - sof > 2 * USB_FRAME_US) return false;
+    uint32_t slot = sof + USB_FRAME_US - sof_lead_us;
+    while ((int32_t)(slot - (start + USB_FRAME_US / 2)) < 0) slot += USB_FRAME_US;
+    int32_t wait = (int32_t)(slot - now);
+    *deadline = delayed_by_us(get_absolute_time(), wait > 0 ? wait : 0);
+    return true;
+}
+
+// Per tick: track when the report was armed relative to the frames, adapt the
+// lead to the slowest tick-to-arm time (raised at once, lowered to the last
+// second's slowest at the end of each second), and log once per
+// second with LOG_USB. "before frame" is how long the armed report waited for
+// the next frame start: steady and small when locked, spread over 0-1000 us
+// when free-running. "busy" counts ticks whose report had to wait a tick.
+static void sof_stats(uint32_t start) {
+    static uint16_t ticks = 0;
+    static uint16_t armed = 0;
+    static uint16_t busy = 0;
+    static int16_t busy_first = -1;  // Tick of the second with the first busy.
+    static uint32_t arm_max = 0;
+    static uint32_t wait_min = USB_FRAME_US;
+    static uint32_t wait_max = 0;
+    static uint32_t sync_max = 0;
+    static uint32_t passthrough_max = 0;
+    static uint32_t profile_max = 0;
+    static uint32_t hid_max = 0;
+    uint32_t arm = hid_get_wired_arm_us();
+    sync_max = max(sync_max, mark_sync - start);
+    passthrough_max = max(passthrough_max, mark_passthrough - mark_sync);
+    profile_max = max(profile_max, mark_profile - mark_passthrough);
+    uint32_t sof = sof_us;
+    // Frame the report was armed in (the SOF may have come after it).
+    if ((int32_t)(sof - arm) > 0) sof -= USB_FRAME_US;
+    if ((int32_t)(arm - start) >= 0 && (arm - sof) < 2 * USB_FRAME_US) {
+        uint32_t wait = USB_FRAME_US - ((arm - sof) % USB_FRAME_US);
+        if (wait < wait_min) wait_min = wait;
+        if (wait > wait_max) wait_max = wait;
+        if (arm - start > arm_max) arm_max = arm - start;
+        // Raise the lead right away when a tick runs long (eg the gyro gets
+        // engaged), lower it only at the end of the second.
+        if (arm - start + SOF_LEAD_MARGIN_US > sof_lead_us) {
+            sof_lead_us = min(arm - start + SOF_LEAD_MARGIN_US, SOF_LEAD_MAX_US);
+        }
+        hid_max = max(hid_max, arm - mark_profile);
+        armed++;
+    }
+    if (hid_get_wired_busy()) {
+        if (busy == 0) busy_first = ticks;
+        busy++;
+    }
+    ticks++;
+    if (ticks < CFG_TICK_FREQUENCY) return;
+    if (armed) {
+        sof_lead_us = constrain(arm_max + SOF_LEAD_MARGIN_US, SOF_LEAD_MIN_US, SOF_LEAD_MAX_US);
+    }
+    if (logging_has_mask(LOG_USB)) {
+        sof = sof_us;
+        bool locked = sof_lock && (time_us_32() - sof) < 2 * USB_FRAME_US;
+        info(
+"USB: frame lock=%i lead=%lu reports=%u busy=%u (first at tick %i) before frame=%lu-%lu us, tick-to-arm max=%lu us "
+            "(sync=%lu passthrough=%lu profile=%lu hid=%lu)\n",
+            locked,
+            sof_lead_us,
+            armed,
+            busy,
+            busy_first,
+            armed ? wait_min : 0,
+            wait_max,
+            arm_max,
+            sync_max,
+            passthrough_max,
+            profile_max,
+            hid_max
+        );
+    }
+    ticks = armed = busy = 0;
+    busy_first = -1;
+    arm_max = wait_max = 0;
+    sync_max = passthrough_max = profile_max = hid_max = 0;
+    wait_min = USB_FRAME_US;
 }
 
 static void title(char *label) {
@@ -219,29 +330,23 @@ void loop_dongle_init() {
 }
 
 void loop_controller_task() {
-    loop_section_times = (LoopSectionTimes){0};
-    uint32_t t;
     // Write flash if needed.
-    t = time_us_32();
     config_sync();
-    loop_section_times.config_sync = time_us_32() - t;
+    mark_sync = time_us_32();
     // Gather values for input sources.
     #ifdef DEVICE_ALPAKKA_LITE
-        t = time_us_32();
         passthrough_report();
-        loop_section_times.passthrough = time_us_32() - t;
     #endif
-    t = time_us_32();
+    mark_passthrough = time_us_32();
     profile_report_active();
-    loop_section_times.profile_report = time_us_32() - t;
+    mark_profile = time_us_32();
     // Report to the correct channel.
     if (device_mode == WIRED) {
         static uint64_t last_report_ts = 0;
         uint64_t now = time_us_64();
         // Report to USB.
-        t = time_us_32();
+        sof_keep_enabled();
         bool reported = hid_report_wired();
-        loop_section_times.hid_report = time_us_32() - t;
         if (reported) {
             last_report_ts = now;
         } else {
@@ -257,22 +362,16 @@ void loop_controller_task() {
         }
     }
     if (device_mode == WIRELESS) {
-        t = time_us_32();
         wireless_controller_task();
-        loop_section_times.wireless = time_us_32() - t;
         // Switch to wired if USB is connected (check once per second).
         static uint16_t i = 0;
         i++;
         if ((!(i % CFG_TICK_FREQUENCY)) && usb_is_connected()) set_wired();
     }
     // Listen to UART commands.
-    t = time_us_32();
     uart_listen_serial();
-    loop_section_times.uart = time_us_32() - t;
     // Update state of board LED.
-    t = time_us_32();
     board_led();
-    loop_section_times.board_led = time_us_32() - t;
 }
 
 void loop_dongle_task() {
@@ -312,6 +411,7 @@ void loop_run() {
     info("LOOP: Main loop start\n");
     uint16_t i = 0;
     logging_set_onloop(true);
+    sof_lock = config_get_usb_sof_lock();
     // Absolute tick schedule, so per-tick overhead does not accumulate and
     // the loop (and USB reports) run at a true CFG_TICK_FREQUENCY rate.
     absolute_time_t deadline = get_absolute_time();
@@ -328,6 +428,9 @@ void loop_run() {
         #endif
         // Calculate used time.
         uint32_t used = time_us_32() - start;
+        #if defined DEVICE_IS_ALPAKKA
+            if (device_mode == WIRED) sof_stats(start);
+        #endif
         // Timing stats.
         if (logging_get_level() >= LOG_DEBUG) {
             static float average = 0;
@@ -339,33 +442,10 @@ void loop_run() {
                 average = max = 0;
             }
         }
-        // Overloaded tick indicator (only when the task itself overran, so
-        // that catch-up ticks below do not spam and re-block the UART).
-        if (used > CFG_TICK_INTERVAL_IN_US) {
-            #if defined DEVICE_IS_ALPAKKA
-                info(
-                    "+ used=%lu cfg=%lu pt=%lu prof=%lu (btn=%lu stk=%lu gyro=%lu[spi0=%lu/%u spi1=%lu/%u] ext=%lu) hid=%lu wl=%lu uart=%lu led=%lu\n",
-                    used,
-                    loop_section_times.config_sync,
-                    loop_section_times.passthrough,
-                    loop_section_times.profile_report,
-                    profile_report_section_times.buttons,
-                    profile_report_section_times.thumbsticks,
-                    profile_report_section_times.gyro,
-                    imu_debug_fifo_spi_us[0], imu_debug_fifo_count[0],
-                    imu_debug_fifo_spi_us[1], imu_debug_fifo_count[1],
-                    profile_report_section_times.extras,
-                    loop_section_times.hid_report,
-                    loop_section_times.wireless,
-                    loop_section_times.uart,
-                    loop_section_times.board_led
-                );
-            #else
-                info("+");
-            #endif
-        }
         // Idling control.
-        deadline = delayed_by_us(deadline, CFG_TICK_INTERVAL_IN_US);
+        if (!sof_deadline(start, &deadline)) {
+            deadline = delayed_by_us(deadline, CFG_TICK_INTERVAL_IN_US);
+        }
         if (!time_reached(deadline)) sleep_until(deadline);
         else {
             // Deadline missed: rush the next ticks to catch up, unless the

@@ -317,6 +317,8 @@ Button Button_ (
     button.pin = pin;
     button.mode = mode;
     button.sequence_delay = 0;
+    button.turn_angle = 0;
+    button.turn_time = 0;
     button.state_primary = false;
     button.state_secondary = false;
     button.state_terciary = false;
@@ -338,5 +340,7 @@ Button Button_from_ctrl(uint8_t pin, CtrlSection section) {
         section.button.actions_terciary
     );
     button.sequence_delay = section.button.sequence_delay * CTRL_SEQUENCE_DELAY_FACTOR;
+    button.turn_angle = section.button.turn_angle;
+    button.turn_time = section.button.turn_time * CTRL_TURN_TIME_FACTOR;
     return button;
 }

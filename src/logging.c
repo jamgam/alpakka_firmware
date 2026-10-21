@@ -61,7 +61,7 @@ void logging_init() {
 void write(char *msg, va_list args) {
     char formatted[256] = {0,};
     vsnprintf(formatted, 256, msg, args);
-    printf(formatted);  // Serial.
+    printf("%s", formatted);  // Serial.
     webusb_write(formatted);  // WebUSB.
 }
 
@@ -76,7 +76,7 @@ void warn(char *msg, ...) {
     va_list va;
     va_start(va, 0);
     char warn[256] = {0,};
-    sprintf(warn, "WARNING: %s", msg);
+    snprintf(warn, sizeof(warn), "WARNING: %s", msg);
     write(warn, va);
     va_end(va);
 }
@@ -85,7 +85,7 @@ void error(char *msg, ...) {
     va_list va;
     va_start(va, 0);
     char error[256] = {0,};
-    sprintf(error, "ERROR: %s", msg);
+    snprintf(error, sizeof(error), "ERROR: %s", msg);
     write(error, va);
     va_end(va);
 }

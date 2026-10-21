@@ -6,6 +6,7 @@
 #include "xinput.h"
 #include "tusb_config.h"
 #include "logging.h"
+#include "loop.h"
 
 const uint8_t ep_in[] = {DESCRIPTOR_ENDPOINT_XINPUT_IN};
 const uint8_t ep_out[] = {DESCRIPTOR_ENDPOINT_XINPUT_OUT};
@@ -62,7 +63,9 @@ static usbd_class_driver_t const xinput_driver = {
     .open            = xinput_open,
     .control_xfer_cb = xinput_control_xfer_cb,
     .xfer_cb         = xinput_xfer_cb,
-    .sof             = NULL
+    // Called from the USB interrupt on every start-of-frame (loop.c enables
+    // it), regardless of whether the XInput interface is in use.
+    .sof             = loop_usb_sof
 };
 
 usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {

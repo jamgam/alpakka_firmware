@@ -23,7 +23,8 @@ static const char *const descriptor_string[] = {
     #endif
     STRING_HID,
     STRING_WEBUSB,
-    STRING_XINPUT
+    STRING_XINPUT,
+    STRING_MOUSE
 };
 
 uint8_t const descriptor_report_generic[] = {
@@ -35,6 +36,36 @@ uint8_t const descriptor_report_generic[] = {
 uint8_t const descriptor_report_xinput[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(REPORT_KEYBOARD)),
     TUD_HID_REPORT_DESC_MOUSE_CUSTOM(HID_REPORT_ID(REPORT_MOUSE)),
+};
+
+// Mouse-only HID (config usb_mouse_endpoint): the mouse gets its own endpoint,
+// polled every frame, and leaves the shared report descriptor.
+uint8_t const descriptor_report_generic_split[] = {
+    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(REPORT_KEYBOARD)),
+    TUD_HID_REPORT_DESC_GAMEPAD_CUSTOM(HID_REPORT_ID(REPORT_GAMEPAD)),
+};
+
+uint8_t const descriptor_report_xinput_split[] = {
+    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(REPORT_KEYBOARD)),
+};
+
+uint8_t const descriptor_report_mouse[] = {
+    TUD_HID_REPORT_DESC_MOUSE_CUSTOM(HID_REPORT_ID(REPORT_MOUSE)),
+};
+
+uint8_t descriptor_configuration_generic_split[] = {
+    DESCRIPTOR_CONFIGURATION(3),
+    DESCRIPTOR_INTERFACE_HID(sizeof(descriptor_report_generic_split)),
+    DESCRIPTOR_INTERFACE_WEBUSB,
+    DESCRIPTOR_INTERFACE_MOUSE(ITF_MOUSE_GENERIC, sizeof(descriptor_report_mouse))
+};
+
+uint8_t descriptor_configuration_xinput_split[] = {
+    DESCRIPTOR_CONFIGURATION(4),
+    DESCRIPTOR_INTERFACE_HID(sizeof(descriptor_report_xinput_split)),
+    DESCRIPTOR_INTERFACE_WEBUSB,
+    DESCRIPTOR_INTERFACE_XINPUT,
+    DESCRIPTOR_INTERFACE_MOUSE(ITF_MOUSE_XINPUT, sizeof(descriptor_report_mouse))
 };
 
 uint8_t descriptor_configuration_generic[] = {
@@ -53,6 +84,9 @@ uint8_t descriptor_configuration_xinput[] = {
 uint8_t const *tud_descriptor_device_cb() {
     debug_uart("USB: tud_descriptor_device_cb\n");
     static tusb_desc_device_t descriptor_device = {DESCRIPTOR_DEVICE};
+    // A different device release for the split layout, so Windows does not
+    // reuse what it cached for the other one.
+    if (hid_mouse_split()) descriptor_device.bcdDevice = DESCRIPTOR_BCD_DEVICE_MOUSE_SPLIT;
     if (config_get_protocol() == PROTOCOL_XINPUT_WIN) {
         descriptor_device.idVendor = USB_WIN_VENDOR;
         #ifdef DEVICE_IS_ALPAKKA
@@ -78,6 +112,14 @@ uint8_t const *tud_descriptor_device_cb() {
 
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
     debug_uart("USB: tud_descriptor_configuration_cb index=0x%x\n", index);
+    if (hid_mouse_split()) {
+        if (config_get_protocol() == PROTOCOL_GENERIC) {
+            descriptor_configuration_generic_split[2] = sizeof(descriptor_configuration_generic_split);
+            return descriptor_configuration_generic_split;
+        }
+        descriptor_configuration_xinput_split[2] = sizeof(descriptor_configuration_xinput_split);
+        return descriptor_configuration_xinput_split;
+    }
     if (config_get_protocol() == PROTOCOL_GENERIC) {
         descriptor_configuration_generic[2] = sizeof(descriptor_configuration_generic);
         return descriptor_configuration_generic;
@@ -89,6 +131,11 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance) {
     debug_uart("USB: tud_hid_descriptor_report_cb\n");
+    if (hid_mouse_split()) {
+        if (instance == HID_INSTANCE_MOUSE) return descriptor_report_mouse;
+        if (config_get_protocol() == PROTOCOL_GENERIC) return descriptor_report_generic_split;
+        return descriptor_report_xinput_split;
+    }
     if (config_get_protocol() == PROTOCOL_GENERIC) return descriptor_report_generic;
     else return descriptor_report_xinput;
 }

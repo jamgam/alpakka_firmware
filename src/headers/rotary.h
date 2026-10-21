@@ -26,3 +26,8 @@ Rotary Rotary_ ();
 
 void rotary_init();
 void rotary_set_mode(uint8_t value);
+int16_t rotary_get_steps();
+// Passthrough tester diagnostics, 5 bytes: [0] pin levels (bit 0 = B raw,
+// bit 1 = A raw, bit 2 = B debounced, bit 3 = A debounced), [1]/[2] A/B
+// debounced change counts, [3]/[4] A/B raw edge counts (wrapping).
+void rotary_get_diagnostics(uint8_t out[5]);
