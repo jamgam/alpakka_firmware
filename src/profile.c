@@ -14,6 +14,7 @@
 #include "hid.h"
 #include "led.h"
 #include "logging.h"
+#include "loop.h"
 #include "common.h"
 #include "power.h"
 #include "wireless.h"
@@ -187,6 +188,7 @@ uint8_t profile_get_extra_buttons_physical() {
 
 void Profile__report(Profile *self) {
     if (!enabled_all) return;
+    uint32_t t = time_us_32();
     bus_i2c_io_cache_update();
     home.report(&home);
     if (enabled_abxy) {
@@ -210,17 +212,24 @@ void Profile__report(Profile *self) {
     self->l4.report(&self->l4);
     self->r4.report(&self->r4);
     self->rotary.report(&self->rotary);
+    uint32_t t_buttons = time_us_32();
+    loop_timing_add(LOOP_T_BUTTONS, t_buttons - t);
     self->left_thumbstick.report(&self->left_thumbstick);
     #if defined DEVICE_ALPAKKA_V0
         self->dhat.report(&self->dhat);
     #elif defined DEVICE_ALPAKKA_V1 || DEVICE_ALPAKKA_LITE
         self->right_thumbstick.report(&self->right_thumbstick);
     #endif
+    uint32_t t_sticks = time_us_32();
+    loop_timing_add(LOOP_T_STICKS, t_sticks - t_buttons);
     self->gyro.report(&self->gyro);
+    uint32_t t_gyro = time_us_32();
+    loop_timing_add(LOOP_T_GYRO, t_gyro - t_sticks);
     #ifdef DEVICE_ALPAKKA_LITE
         for (uint8_t i = 0; i < EXTRA_BUTTONS_COUNT; i++) {
             self->extras[i].report(&self->extras[i]);
         }
+        loop_timing_add(LOOP_T_BUTTONS, time_us_32() - t_gyro);
     #endif
 }
 

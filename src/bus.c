@@ -109,6 +109,52 @@ void bus_spi_read(uint8_t cs, uint8_t reg, uint8_t *buf, uint8_t size) {
     gpio_put(cs, true);
 }
 
+// Two reads of the same size on chips on different SPI peripherals, clocked
+// out at the same time, so both take as long as one. Feeds both FIFOs by hand
+// (never more than a FIFO's worth in flight, like spi_write_read_blocking).
+// Chips sharing a peripheral are read one after the other.
+void bus_spi_read_pair(
+    uint8_t cs_a, uint8_t reg_a, uint8_t *buf_a,
+    uint8_t cs_b, uint8_t reg_b, uint8_t *buf_b,
+    uint8_t size
+) {
+    spi_inst_t *spi_a = GET_SPI_CHANNEL(cs_a);
+    spi_inst_t *spi_b = GET_SPI_CHANNEL(cs_b);
+    if (spi_a == spi_b) {
+        bus_spi_read(cs_a, reg_a, buf_a, size);
+        bus_spi_read(cs_b, reg_b, buf_b, size);
+        return;
+    }
+    spi_hw_t *hw[2] = {spi_get_hw(spi_a), spi_get_hw(spi_b)};
+    uint8_t reg[2] = {reg_a, reg_b};
+    uint8_t *buf[2] = {buf_a, buf_b};
+    uint16_t len = size + 1;  // Register byte, then the data.
+    uint16_t tx[2] = {0, 0};
+    uint16_t rx[2] = {0, 0};
+    gpio_put(cs_a, false);
+    gpio_put(cs_b, false);
+    while (rx[0] < len || rx[1] < len) {
+        for(uint8_t i=0; i<2; i++) {
+            bool can_tx = (
+                tx[i] < len &&
+                (tx[i] - rx[i]) < 8 &&
+                (hw[i]->sr & SPI_SSPSR_TNF_BITS)
+            );
+            if (can_tx) {
+                hw[i]->dr = (tx[i] == 0) ? reg[i] : 0;
+                tx[i]++;
+            }
+            if (rx[i] < len && (hw[i]->sr & SPI_SSPSR_RNE_BITS)) {
+                uint8_t value = (uint8_t)hw[i]->dr;
+                if (rx[i] > 0) buf[i][rx[i] - 1] = value;
+                rx[i]++;
+            }
+        }
+    }
+    gpio_put(cs_a, true);
+    gpio_put(cs_b, true);
+}
+
 uint8_t bus_spi_read_one(uint8_t cs, uint8_t reg) {
     uint8_t buf[1] = {0};
     bus_spi_read(cs, reg, buf, 1);

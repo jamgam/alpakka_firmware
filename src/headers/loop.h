@@ -50,3 +50,16 @@ void loop_llama_init();
 void loop_run();
 void loop_usb_sof(uint8_t rhport, uint32_t frame_count);
 void loop_set_sof_lock(bool enabled);
+
+// Sections of the profile part of a tick, timed for the LOG_USB stats line.
+// Touch and IMU are inside gyro (the gyro engage check and the gyro read).
+typedef enum {
+    LOOP_T_BUTTONS,
+    LOOP_T_STICKS,
+    LOOP_T_GYRO,
+    LOOP_T_TOUCH,
+    LOOP_T_IMU,
+    LOOP_T_COUNT,
+} LoopTiming;
+
+void loop_timing_add(LoopTiming section, uint32_t us);

@@ -45,6 +45,12 @@
     #define IMU_FIFO_STALE_RECORDS min(IMU_FIFO_MAX_RECORDS, (2 * 7680 / CFG_TICK_FREQUENCY) + 2)
     #define IMU_FIFO_TAG_GYRO 0x01  // Sensor id (tag byte bits 7:3) of gyro records.
     #define IMU_FIFO_MAX_RECORDS 36  // Max records read per tick, limited by the 255 byte SPI read (~8 expected at 7.68 kHz / 1 kHz tick, ~31 at 250 Hz tick).
+    // At a tick at or above the ODR there is at most one new sample per tick,
+    // so the FIFO (status read + burst, ~23 us per chip) buys nothing: read the
+    // output registers of both chips at once instead (bus_spi_read_pair).
+    #if CFG_TICK_FREQUENCY >= 7680
+        #define IMU_DIRECT_READ 1
+    #endif
 #elif defined DEVICE_HAS_LSM6DS3
     // LSM6DS3
     #define IMU_CTRL1_XL_2G 0b10100000 // Accelerometer value for 2G range at 6.66 kHz ODR

@@ -49,6 +49,22 @@ static uint32_t sof_lead_us = SOF_LEAD_MAX_US;
 static uint32_t mark_sync = 0;
 static uint32_t mark_passthrough = 0;
 static uint32_t mark_profile = 0;
+// Profile section times of the current tick (summed, a section can run more
+// than once) and their maximums over the current second.
+static uint32_t timing_tick[LOOP_T_COUNT] = {0};
+static uint32_t timing_max[LOOP_T_COUNT] = {0};
+// Whole tick (task start to end) maximum and sum over the current second,
+// and ticks that ended past the next tick's deadline.
+static uint32_t tick_max = 0;
+static uint64_t tick_sum = 0;
+static uint16_t tick_overruns = 0;
+// Start of the current stats window (CFG_TICK_FREQUENCY ticks), to tell the
+// rate the loop really ran at when ticks overrun.
+static uint32_t window_start = 0;
+
+void loop_timing_add(LoopTiming section, uint32_t us) {
+    timing_tick[section] += us;
+}
 
 DeviceMode loop_get_device_mode() {
     return device_mode;
@@ -140,6 +156,10 @@ static void sof_stats(uint32_t start) {
     sync_max = max(sync_max, mark_sync - start);
     passthrough_max = max(passthrough_max, mark_passthrough - mark_sync);
     profile_max = max(profile_max, mark_profile - mark_passthrough);
+    for (uint8_t s = 0; s < LOOP_T_COUNT; s++) {
+        timing_max[s] = max(timing_max[s], timing_tick[s]);
+        timing_tick[s] = 0;
+    }
     uint32_t sof = sof_us;
     // Frame the report was armed in (the SOF may have come after it).
     if ((int32_t)(sof - arm) > 0) sof -= USB_FRAME_US;
@@ -184,7 +204,28 @@ static void sof_stats(uint32_t start) {
             profile_max,
             hid_max
         );
+        // Separate line: info() truncates at 255 characters.
+        uint32_t window_us = time_us_32() - window_start;
+        info(
+            "LOOP: buttons=%lu sticks=%lu gyro=%lu touch=%lu imu_read=%lu | "
+            "tick %u Hz (ran %lu Hz): avg=%lu max=%lu us overruns=%u\n",
+            timing_max[LOOP_T_BUTTONS],
+            timing_max[LOOP_T_STICKS],
+            timing_max[LOOP_T_GYRO],
+            timing_max[LOOP_T_TOUCH],
+            timing_max[LOOP_T_IMU],
+            (unsigned)CFG_TICK_FREQUENCY,
+            window_us ? (uint32_t)((uint64_t)ticks * 1000000 / window_us) : 0,
+            (uint32_t)(tick_sum / ticks),
+            tick_max,
+            tick_overruns
+        );
     }
+    window_start = time_us_32();
+    for (uint8_t s = 0; s < LOOP_T_COUNT; s++) timing_max[s] = 0;
+    tick_max = 0;
+    tick_sum = 0;
+    tick_overruns = 0;
     ticks = armed = busy = 0;
     busy_first = -1;
     arm_max = wait_max = 0;
@@ -428,6 +469,8 @@ void loop_run() {
         #endif
         // Calculate used time.
         uint32_t used = time_us_32() - start;
+        tick_max = max(tick_max, used);
+        tick_sum += used;
         #if defined DEVICE_IS_ALPAKKA
             if (device_mode == WIRED) sof_stats(start);
         #endif
@@ -438,7 +481,7 @@ void loop_run() {
             average += used;
             if (used > max) max = used;
             if (!(i % CFG_TICK_FREQUENCY)) {
-                info("Loop: avg=%.0f max=%.0f\n", average/1000, max);
+                info("Loop: avg=%.0f max=%.0f\n", average/CFG_TICK_FREQUENCY, max);
                 average = max = 0;
             }
         }
@@ -448,6 +491,7 @@ void loop_run() {
         }
         if (!time_reached(deadline)) sleep_until(deadline);
         else {
+            tick_overruns++;
             // Deadline missed: rush the next ticks to catch up, unless the
             // stall was too long (eg calibration), then restart the schedule.
             if (absolute_time_diff_us(deadline, get_absolute_time()) > 2 * CFG_TICK_INTERVAL_IN_US) {

@@ -195,7 +195,9 @@ static float turn_factor = 1;
 
 void hid_turn(float degrees, uint16_t time_ms) {
     turn_pending += degrees;
-    float ticks = (float)time_ms / CFG_TICK_INTERVAL_IN_MS;
+    // Not time_ms / CFG_TICK_INTERVAL_IN_MS: that interval rounds to 0 above
+    // 1000 Hz.
+    float ticks = (float)time_ms * CFG_TICK_FREQUENCY / 1000;
     if (ticks <= 1) {
         turn_factor = 1;
     } else {

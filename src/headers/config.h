@@ -61,7 +61,13 @@
 #define CFG_CALIBRATION_PROGRESS_BAR 40
 #define CFG_CALIBRATION_QUICK_ALERT_MS 800  // Refusal blink after a quick calibration.
 
-#define CFG_GYRO_SENSITIVITY  (pow(2, -9) * 1.45)
+// Per-tick gyro constants (mouse counts per tick, world rotation and gravity
+// correction per tick) were tuned at 1000 Hz. Above it they are scaled by this
+// so the result per second stays the same; at 1000 Hz and below it is 1, which
+// keeps those builds exactly as they were.
+#define CFG_TICK_SCALE_1K  (CFG_TICK_FREQUENCY > 1000 ? 1000.0 / CFG_TICK_FREQUENCY : 1.0)
+
+#define CFG_GYRO_SENSITIVITY  (pow(2, -9) * 1.45 * CFG_TICK_SCALE_1K)
 #define CFG_GYRO_SENSITIVITY_X  (CFG_GYRO_SENSITIVITY * 1)
 #define CFG_GYRO_SENSITIVITY_Y  (CFG_GYRO_SENSITIVITY * 1)
 #define CFG_GYRO_SENSITIVITY_Z  (CFG_GYRO_SENSITIVITY * 1)
@@ -77,8 +83,8 @@
 #define CFG_GYRO_VDAMP_RELEASE_MS 100.0
 
 #define CFG_MOUSE_WHEEL_DEBOUNCE 1000
-#define CFG_ACCEL_CORRECTION_SMOOTH 50  // Number of averaged samples for the correction vector.
-#define CFG_ACCEL_CORRECTION_RATE 0.0007  // How fast the correction is applied.
+#define CFG_ACCEL_CORRECTION_SMOOTH ((int)(50 / CFG_TICK_SCALE_1K))  // Number of averaged samples for the correction vector (50 ms).
+#define CFG_ACCEL_CORRECTION_RATE (0.0007 * CFG_TICK_SCALE_1K)  // How fast the correction is applied (per tick).
 
 #define CFG_PRESS_DEBOUNCE 50  // Milliseconds.
 #define CFG_HOLD_TIME 200  // Milliseconds.

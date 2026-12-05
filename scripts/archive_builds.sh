@@ -24,7 +24,7 @@ case "$LABEL" in
 esac
 
 DEVICE=alpakka_lite
-TICK=1000
+TICK=${TICK:-1000}  # Override for test builds, eg TICK=8000.
 ARCHIVE=/home/bryan/alpakka-lite-firmware-builds
 APP=/home/bryan/ctrl-app
 # "<board>:<archive subfolder>"

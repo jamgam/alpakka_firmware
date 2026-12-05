@@ -11,6 +11,7 @@
 #include "hid.h"
 #include "imu.h"
 #include "logging.h"
+#include "loop.h"
 #include "pin.h"
 #include "touch.h"
 #include "vector.h"
@@ -92,7 +93,7 @@ static float accel_curve_fast = 1;  // Multiplier at/above the fast threshold.
 static float accel_curve_threshold_slow = 0;  // Raw gyro units.
 static float accel_curve_threshold_fast = 0;  // Raw gyro units.
 
-uint8_t world_init = 0;
+uint16_t world_init = 0;  // Up to CFG_ACCEL_CORRECTION_SMOOTH (400 at 8 kHz).
 Vector world_top;
 Vector world_fw;
 Vector world_right;
@@ -542,7 +543,7 @@ void Gyro__report_absolute(Gyro *self) {
     gyro_accel_correction();
     // Get data from gyros.
     Vector gyro = imu_read_gyro();
-    static float sens = -BIT_18 * M_PI;
+    static float sens = -BIT_18 * M_PI / CFG_TICK_SCALE_1K;  // Rotation per tick.
     // Rotate world space orientation.
     Vector4 rx = quaternion(world_right, gyro.y / sens);
     Vector4 ry = quaternion(world_fw, gyro.z / sens);
@@ -722,7 +723,12 @@ void Gyro__report_incremental(Gyro *self) {
 
 bool Gyro__is_engaged(Gyro *self) {
     if (self->engage == PIN_NONE) return false;
-    if (self->engage == PIN_TOUCH_IN) return touch_status();
+    if (self->engage == PIN_TOUCH_IN) {
+        uint32_t t = time_us_32();
+        bool touched = touch_status();
+        loop_timing_add(LOOP_T_TOUCH, time_us_32() - t);
+        return touched;
+    }
     return self->engage_button.is_pressed(&(self->engage_button));
 }
 

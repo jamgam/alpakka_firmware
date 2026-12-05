@@ -74,6 +74,11 @@ bool bus_i2c_io_read(uint8_t device_id, uint8_t bit_index);
 
 // SPI.
 void bus_spi_read(uint8_t cs, uint8_t reg, uint8_t *buf, uint8_t size);
+void bus_spi_read_pair(
+    uint8_t cs_a, uint8_t reg_a, uint8_t *buf_a,
+    uint8_t cs_b, uint8_t reg_b, uint8_t *buf_b,
+    uint8_t size
+);
 void bus_spi_write_32(uint8_t cs, uint8_t reg, uint8_t buf[32]);
 uint8_t bus_spi_read_one(uint8_t cs, uint8_t reg);
 void bus_spi_write(uint8_t cs, uint8_t reg, uint8_t value);

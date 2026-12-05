@@ -201,6 +201,7 @@ and while frames arrive; otherwise the regular schedule runs. With the
 
 ```
 USB: frame lock=1 lead=513 reports=1000 busy=0 (first at tick -1) before frame=98-222 us, tick-to-arm max=413 us (sync=1 passthrough=2 profile=402 hid=12)
+LOOP: buttons=8 sticks=33 gyro=352 touch=138 imu_read=149 | tick 1000 Hz (ran 1000 Hz): avg=230 max=415 us overruns=0
 ```
 
 `before frame` is how long armed reports waited for the next frame start
@@ -211,6 +212,23 @@ the line is printed at the end of tick 999, so busy at tick 0&ndash;2 is likely
 the log line itself delaying the next tick).
 The parenthesis splits the slowest tick-to-arm into the main loop sections
 (`config_sync`, passthrough input, profile report, HID report).
+The `LOOP:` line that follows (a separate line, log lines are cut at 255
+characters) gives each profile section's slowest time over the second (each
+section's own maximum, so they need not add up): buttons (including the extra
+buttons and the I2C IO expander read), both thumbsticks, and the gyro, which
+contains `touch` (the gyro's touch engage check) and `imu_read` (the SPI read
+of both IMUs; 0 while the gyro is not engaged). Below 7.68 kHz (the gyro
+ODR) `imu_read` is the FIFO read of each chip in turn; at or above it
+(`IMU_DIRECT_READ`) both chips' gyro output registers are read at the same
+time over their own SPI buses, which is much shorter. The last part is the whole
+task's average and slowest time per tick at the build's `CFG_TICK_FREQUENCY`,
+the rate the loop really ran at over those ticks (lower than the build rate
+when ticks overrun, and then the lines come less than once a second), and
+`overruns`, the ticks that ended past the next tick's start. Above
+1000 Hz (a test build, eg `CFG_TICK_FREQUENCY=8000`) the frame lock is off,
+reports still go out at most once per 1 ms frame, and `busy` counts the
+extra ticks per frame; the section and tick times are what such a build is
+for.
 
 `USB_MOUSE_ENDPOINT` payload: preset byte is 0 (mouse shares the HID
 interface with the keyboard and, in generic mode, the gamepad; default) or 1

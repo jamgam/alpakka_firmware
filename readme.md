@@ -103,6 +103,8 @@ described below into its `details/` subfolder:
 ```
 sh scripts/archive_builds.sh <label> "<summary of what the build contains>"
 ```
+`TICK=<Hz>` before the command builds and archives at another tick rate (into
+that rate's `alpakka_lite_<tick>hz_rp2350/` folder), for test builds.
 Older builds from before this layout sit at the top level or directly in the
 board folders, under the old long names.
 

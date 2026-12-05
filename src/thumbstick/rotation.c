@@ -128,7 +128,9 @@ static void calc_flick_time(Thumbstick *ts) {
     into less than 1 degree, in the target time, with the current polling rate.
     */
     float base = 1.0f / 180.0f;
-    float exp = 1.0f / (ts->rot_flick_time / CFG_TICK_INTERVAL_IN_MS);
+    // Ticks in the flick time (CFG_TICK_INTERVAL_IN_MS rounds to 0 above
+    // 1000 Hz).
+    float exp = 1.0f / (ts->rot_flick_time * CFG_TICK_FREQUENCY / 1000.0f);
     ts->rot.flick_time_factor = 1 - pow(base, exp);
 }
 

@@ -15,6 +15,7 @@
 #include "bus.h"
 #include "vector.h"
 #include "logging.h"
+#include "loop.h"
 
 uint8_t IMU0 = 0;
 uint8_t IMU1 = 0;
@@ -338,13 +339,34 @@ static void imu_noise_sample(Vector fused, Vector gyro0, Vector gyro1) {
 }
 
 Vector imu_read_gyro() {
-    #ifdef DEVICE_HAS_LSM6DSV
+    // The bus reads, timed for the LOG_USB stats line.
+    uint32_t t = time_us_32();
+    #if defined DEVICE_HAS_LSM6DSV && defined IMU_DIRECT_READ
+        uint8_t buf0[6];
+        uint8_t buf1[6];
+        bus_spi_read_pair(
+            IMU0, IMU_READ | IMU_OUTX_L_G, buf0,
+            IMU1, IMU_READ | IMU_OUTX_L_G, buf1,
+            6
+        );
+        Vector gyro0 = imu_gyro_vector(IMU0,
+            (int16_t)((buf0[1] << 8) | buf0[0]),
+            (int16_t)((buf0[3] << 8) | buf0[2]),
+            (int16_t)((buf0[5] << 8) | buf0[4])
+        );
+        Vector gyro1 = imu_gyro_vector(IMU1,
+            (int16_t)((buf1[1] << 8) | buf1[0]),
+            (int16_t)((buf1[3] << 8) | buf1[2]),
+            (int16_t)((buf1[5] << 8) | buf1[4])
+        );
+    #elif defined DEVICE_HAS_LSM6DSV
         Vector gyro0 = imu_read_gyro_fifo(IMU0);
         Vector gyro1 = imu_read_gyro_fifo(IMU1);
     #else
         Vector gyro0 = imu_read_gyro_burst(IMU0, CFG_IMU_TICK_SAMPLES/8*1);
         Vector gyro1 = imu_read_gyro_burst(IMU1, CFG_IMU_TICK_SAMPLES/8*7);
     #endif
+    loop_timing_add(LOOP_T_IMU, time_us_32() - t);
     // Output is in 500 dps raw units in every mode.
     if (fusion != IMU_FUSION_SPLIT) {
         float scale = imu_fusion_range(fusion, IMU0) / 500.0;
