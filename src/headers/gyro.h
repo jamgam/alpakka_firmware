@@ -69,11 +69,11 @@ typedef struct GyroStickAxis_struct {
     // In-game degrees still owed because the gyro turned faster than the
     // stick can make the game turn (angle catch-up).
     float debt;
-    // Model of the game's edge boost timer: ticks the stick has been held at
-    // full deflection in edge_sign's direction.
-    uint32_t edge_ticks;
-    int8_t edge_sign;
 } GyroStickAxis;
+
+// Longest gyro-to-stick averaging window, in ticks (255 ms, the protocol's
+// largest value).
+#define GYRO_STICK_WINDOW_MAX_TICKS ((255 * CFG_TICK_FREQUENCY / 1000) + 1)
 
 // Settings shared by both GyroStickAxis.
 typedef struct GyroStickConfig_struct {
@@ -88,6 +88,18 @@ typedef struct GyroStickConfig_struct {
     // game starts adding boost_dps, and how long it takes to reach all of it.
     float boost_delay_s;
     float boost_ramp_s;
+    // The game's inner stick deadzone, as a deflection in [0,1): non-zero
+    // output starts at its edge (anti-deadzone). Zero is off.
+    float deadzone;
+    // Square (axial, per axis) deadzone instead of a circular (radial) one.
+    bool deadzone_square;
+    // Physical rotation speed (dps) below which the stick turn is softly
+    // scaled down, so gyro noise and drift at rest do not move the camera
+    // past the anti-deadzone. Zero is off.
+    float rest_dps;
+    // Box average of the wanted turn over this many ticks (about one game
+    // frame), since the game samples the stick once per frame. 1 is off.
+    uint16_t window_ticks;
 } GyroStickConfig;
 
 typedef struct Gyro_struct Gyro;
@@ -141,6 +153,11 @@ struct Gyro_struct {
     GyroStickAxis stick_x;
     GyroStickAxis stick_y;
     GyroStickConfig stick;
+    // Model of the game's edge boost timer: ticks the stick has been held at
+    // full deflection, and the direction it was held in (unit vector).
+    uint32_t stick_edge_ticks;
+    float stick_edge_dir_x;
+    float stick_edge_dir_y;
     // Vertical dampening during fast horizontal rotation: strength in [0,1]
     // (zero is off), the horizontal speed (dps) where it starts, and the
     // current dampening level in [0,1].

@@ -163,7 +163,11 @@ modifiers set.
 | USB_MOUSE_ENDPOINT        | 18
 
 `LOG_MASK` payload: preset byte is a bitmask, `LOG_BASIC` (0) plus any of
-`LOG_USB` (1), `LOG_TOUCH_SENS` (2), `LOG_WIRELESS` (4). Off by default;
+`LOG_USB` (1), `LOG_TOUCH_SENS` (2), `LOG_WIRELESS` (4), `LOG_GYRO` (8, a short
+`GYRO: flick` block per horizontal gyro-to-stick flick: physical rotation, the
+in-game turn wanted and credited to the game, what was dropped, and the
+stick settings in use, from
+`gyro_trace_tick` in gyro.c). Off by default;
 the app's log panel toggles bits so verbose logging doesn't cost anything in normal use.
 
 `IMU_FUSION` payload: preset byte is the gyro range / fusion mode
@@ -549,6 +553,10 @@ which is Local space.
 | 26 | Stick mix button | 1 + extra button slot (1 = EL4 .. 7 = ER1, `SECTION_EXTRA_BUTTONS` order). 0 = off |
 | 27~34 | Stick mix horizontal | Stick mix axis (below), + = right |
 | 35~42 | Stick mix vertical | Stick mix axis (below), + = down |
+| 43 | Stick deadzone | Game's inner stick deadzone, 0.5 % steps (anti-deadzone). 0 = off |
+| 44 | Stick rest threshold | Rotation speed below which the stick turn is softly scaled down, 0.1 dps steps. 0 = off |
+| 45 | Stick averaging window | Average the wanted stick turn over this many ms (about one game frame). 0 = off |
+| 46 | Stick deadzone shape | 0 = circular (radial), 1 = square (axial) |
 
 Stick mix axis (8 bytes):
 
@@ -561,7 +569,9 @@ Stick mix axis (8 bytes):
 | 7 | Ramp curve | 0 = linear, 1 = accelerating (t²), 2 = decelerating (1 − (1 − t)²) |
 
 World and Player use the accelerometer-derived gravity direction. World maps
-both mouse axes to gravity-defined axes; Player keeps local pitch and combines
+both mouse axes to gravity-defined axes (yaw about gravity, and the local
+pitch axis projected onto the horizontal plane, both taken from the local
+rotation); Player keeps local pitch and combines
 local yaw/roll with gravity determining the turn direction.
 
 Real-world sensitivity (RWS): 1 RWS means one physical controller rotation is
@@ -622,7 +632,7 @@ Each axis has its own unit:
   gyro axis's own gamepad axis actions, so + is the axis's positive actions
   (right / down with the usual mapping). It needs that axis's stick turn speed
   (bytes 11~14) with RWS enabled; without it the axis does nothing. Like RWS,
-  it is exact only if the game has no stick deadzone.
+  it is exact only if the stick deadzone (byte 43) matches the game's.
 
 With a non-zero ramp time, the axis starts at its start value on the press and
 moves to its end value over the ramp time, then holds there until release; the
@@ -657,8 +667,45 @@ That fraction is a turn speed; the firmware turns it into a deflection by
 inverting the game's stick response curve (byte 16), modelled as a power
 curve: turn speed = deflection^exponent, in `CTRL_GYRO_STICK_CURVE_FACTOR`
 (0.1) steps. Zero, the default, is linear (Apex, for example); 20 is quadratic
-and 30 cubic. RWS is exact only if the curve matches the game's and the game
-has no stick deadzone.
+and 30 cubic. RWS is exact only if the curve and the deadzone (byte 43) match
+the game's.
+
+The horizontal and vertical axes are handled together, as one stick, since
+games apply the deadzone, the response curve and the clamp at full deflection
+to the length of the stick deflection: the wanted turn speeds, each as a
+fraction of its axis's turn speed, make a vector whose direction is kept and
+whose length goes through the curve inversion. Past full deflection the
+stick holds that direction at length 1 (so a fast diagonal does not ask for
+the corner, which the game would clamp), and each axis banks its own
+catch-up. Both axes are assumed to go to the same stick. An axis with zero
+turn speed is left out of the vector and keeps the percent deflection.
+
+Stick deadzone (byte 43), anti-deadzone: the game ignores deflections inside
+its inner deadzone and rescales the rest to start from zero at its edge, so
+any non-zero deflection length `d` is sent as `deadzone + (1 − deadzone) × d`.
+Slow rotations, which would otherwise fall inside the deadzone and do
+nothing, then turn the camera by RWS. The shape (byte 46) picks how the game
+measures it: circular (radial, the default) applies it to the deflection
+length; square (axial, or cross) applies it to each axis on its own, so each
+non-zero axis is sent as `deadzone + (1 − deadzone) × |axis|` with its sign.
+Either way the game's rescale gives back the deflection the curve inversion
+asked for. The model assumes a deadzone that rescales (output starts from
+zero at its edge), not one that only cuts off.
+
+Stick rest threshold (byte 44): below this physical rotation speed (the
+length of the horizontal and vertical rotation, before RWS) the stick turn is
+scaled by speed / threshold, so it grows with the square of the speed and
+meets the unscaled turn at the threshold. It keeps gyro noise and calibration
+drift from turning the camera at rest, which the anti-deadzone would
+otherwise let through.
+
+Stick averaging window (byte 45): the game samples the stick once per frame,
+so each frame turns by a single tick's gyro reading, right on average but
+noisy. The wanted turn (after RWS, before the stick mix, saturation and
+catch-up) is replaced by its box average over the window, rounded down to
+whole ticks; about one game frame (16 ms at 60 fps) gives the game the
+frame's mean, for half a window of latency. Ticks before the window filled
+count as no turn, and the window is emptied while the gyro is disengaged.
 
 Angle catch-up (byte 15): rotating faster than the game can turn saturates the
 stick. With catch-up on, the surplus in-game angle is banked and paid out by
@@ -674,7 +721,7 @@ rotation is ignored until the gyro is engaged again.
 Edge boost (bytes 17~22): some games (Apex's extra yaw/pitch, for example)
 add turn speed once the stick has been held at full deflection for a delay,
 ramping in over a ramp time. The firmware keeps its own copy of that timer per
-axis — restarted whenever the stick leaves the edge or changes direction — and
+stick — restarted whenever the stick leaves the edge or reverses direction — and
 credits each full-deflection tick with the base speed plus the reached part of
 the boost. So RWS and catch-up stay exact with the boost, and catch-up pays out
 faster once it kicks in. A turn between the base and boosted speed cannot be

@@ -17,6 +17,8 @@
 #define CTRL_GYRO_STICK_CURVE_FACTOR 0.1  // Response curve exponent step.
 #define CTRL_GYRO_STICK_BOOST_TIME_FACTOR 10  // Edge boost delay/ramp step, ms.
 #define CTRL_GYRO_VDAMP_START_FACTOR 5  // Vertical dampening start step, dps.
+#define CTRL_GYRO_STICK_DEADZONE_FACTOR 0.5  // Stick deadzone step, percent.
+#define CTRL_GYRO_STICK_REST_FACTOR 0.1  // Stick rest threshold step, dps.
 // Stick mix value step: 0.1% of full deflection, or 0.1 dps of in-game turn.
 #define CTRL_GYRO_STICK_MIX_FACTOR 0.1
 // CtrlButton.sequence_delay wire byte -> ms, for the ButtonMode SEQUENCE
@@ -361,7 +363,20 @@ typedef struct __packed _CtrlGyro {
     uint8_t stick_mix_button;
     CtrlGyroStickMixAxis stick_mix_x;
     CtrlGyroStickMixAxis stick_mix_y;
-    uint8_t _padding[15];
+    // Gyro-to-stick by RWS: the game's inner stick deadzone, in
+    // CTRL_GYRO_STICK_DEADZONE_FACTOR percent steps, so non-zero output
+    // starts at its edge (anti-deadzone). Zero is off.
+    uint8_t stick_deadzone;
+    // Gyro-to-stick by RWS: rotation speed below which the turn is softly
+    // scaled down, in CTRL_GYRO_STICK_REST_FACTOR dps steps. Zero is off.
+    uint8_t stick_rest;
+    // Gyro-to-stick by RWS: average the wanted turn over this many ms (about
+    // one game frame). Zero is off.
+    uint8_t stick_window_ms;
+    // Shape of stick_deadzone: 0 = circular (radial), 1 = square (axial, per
+    // axis).
+    uint8_t stick_deadzone_shape;
+    uint8_t _padding[11];
 } CtrlGyro;
 
 typedef struct __packed _CtrlGyroAxis {

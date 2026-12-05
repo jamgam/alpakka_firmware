@@ -10,6 +10,7 @@
 #include "common.h"
 #include "hid.h"
 #include "imu.h"
+#include "logging.h"
 #include "pin.h"
 #include "touch.h"
 #include "vector.h"
@@ -270,69 +271,254 @@ static float gyro_stick_deflection(float gyro_raw, float stick_sens) {
     return (dps / CFG_GYRO_STICK_FULL_SCALE_DPS) * stick_sens;
 }
 
-// Gyro-to-stick by RWS (Steam Input style): the in-game turn this tick is the
-// physical rotation times RWS, and the deflection is that turn as a fraction
-// of what the game turns in one tick at full deflection (turn_dps). That
-// fraction is a turn speed, so it goes through the inverse of the game's
-// response curve (a power curve with the given exponent, 1 = linear) to get
-// the deflection that produces it. Turning faster than the
-// game can follow saturates the stick; with catch-up the surplus is banked in
-// debt (in-game degrees, signed) and paid out on the following ticks, so the
-// camera still ends up at the full angle. Reversing the controller eats into
-// the debt first, as it would with any other surplus movement.
+// Soft rest threshold for gyro-to-stick: the factor that scales the rotation
+// below rest_dps by its speed over rest_dps, so the turn grows with the square
+// of the speed there and meets the unscaled turn at the threshold. Keeps gyro
+// noise and calibration drift at rest from turning the camera, which matters
+// once the anti-deadzone puts any non-zero output past the game's deadzone.
+static float gyro_stick_rest(float x_dps, float y_dps, float rest_dps) {
+    if (rest_dps <= 0) return 1;
+    float speed = sqrtf((x_dps * x_dps) + (y_dps * y_dps));
+    return min(speed / rest_dps, 1);
+}
+
+// Gyro-to-stick averaging window. The game samples the stick once per frame,
+// so a 1-tick snapshot of the gyro turns every frame by whatever that tick
+// happened to read: right on average, but noisy. Averaging the wanted turn
+// over about a frame gives the game the mean instead, for half a window of
+// latency. Static rather than in Gyro, which Gyro_ returns by value (too big
+// for the stack); only the active profile's gyro reports, and every profile
+// load or disengage clears it.
+static float stick_window_x[GYRO_STICK_WINDOW_MAX_TICKS];
+static float stick_window_y[GYRO_STICK_WINDOW_MAX_TICKS];
+static uint16_t stick_window_index = 0;
+static bool stick_window_empty = true;
+
+static void gyro_stick_window_clear() {
+    if (stick_window_empty) return;
+    memset(stick_window_x, 0, sizeof(stick_window_x));
+    memset(stick_window_y, 0, sizeof(stick_window_y));
+    stick_window_index = 0;
+    stick_window_empty = true;
+}
+
+// Replace the wanted turn (dps) with its box average over the last
+// window_ticks ticks. Ticks before the window filled count as no turn, as a
+// stick that was centered.
+static void gyro_stick_window(GyroStickConfig *config, float *x, float *y) {
+    uint16_t n = config->window_ticks;
+    if (n <= 1) return;
+    if (stick_window_index >= n) stick_window_index = 0;
+    stick_window_x[stick_window_index] = *x;
+    stick_window_y[stick_window_index] = *y;
+    stick_window_index = (stick_window_index + 1) % n;
+    stick_window_empty = false;
+    float sum_x = 0;
+    float sum_y = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        sum_x += stick_window_x[i];
+        sum_y += stick_window_y[i];
+    }
+    *x = sum_x / n;
+    *y = sum_y / n;
+}
+
+// LOG_GYRO flick trace, for the horizontal axis of gyro-to-stick by RWS: from
+// a rotation of at least TRACE_START_DPS until the stick has settled (slow
+// and no catch-up pending for TRACE_QUIET_MS), add up the physical rotation,
+// the in-game turn it asked for, and where that turn went: credited to the
+// game (what the firmware believes the game turned), still banked, or dropped
+// and why. A flick that comes up short in-game with the full turn credited
+// points at the game model (turn speed, a turn ramp-up in the game); one
+// with a short credit points at what dropped it. In-game degrees throughout.
+#define TRACE_START_DPS 30
+#define TRACE_QUIET_DPS 10
+#define TRACE_QUIET_MS 200
+
+static struct {
+    bool on;  // LOG_GYRO set, sampled once per report.
+    bool active;
+    uint32_t ticks;
+    uint32_t edge_ticks;  // Ticks with the stick at full deflection.
+    uint32_t disengaged_ticks;
+    uint32_t quiet_ticks;
+    float dps;  // Physical rotation speed this tick.
+    float peak_dps;
+    float physical;  // Physical degrees.
+    float wanted;  // Physical × RWS.
+    float shaped;  // After the rest threshold and the averaging window.
+    float credited;  // Counted as turned by the game.
+    float capped;  // Dropped: catch-up past CFG_GYRO_STICK_CATCHUP_MAX_DEG.
+    float uncaught;  // Dropped: surplus with catch-up off.
+    float overshoot;  // Boost overshoot (the game turned more than wanted).
+    float disengaged;  // Dropped: catch-up pending on disengage.
+} trace;
+
+static void gyro_trace_input(float rate_dps, float wanted_dps, float shaped_dps) {
+    if (!trace.on) return;
+    trace.dps = rate_dps;
+    trace.peak_dps = max(trace.peak_dps, fabsf(rate_dps));
+    trace.physical += rate_dps / CFG_TICK_FREQUENCY;
+    trace.wanted += wanted_dps / CFG_TICK_FREQUENCY;
+    trace.shaped += shaped_dps / CFG_TICK_FREQUENCY;
+}
+
+// One axis of a gyro_stick_turn tick: what the game turned, the residual it
+// could not, and the part of that kept as catch-up; the rest was dropped.
+static void gyro_trace_turn(float out, float residual, float kept, bool edge, bool catchup) {
+    if (!trace.on) return;
+    trace.credited += out;
+    if (edge) trace.edge_ticks++;
+    float dropped = residual - kept;
+    if (residual * out < 0) trace.overshoot -= dropped;
+    else if (catchup) trace.capped += dropped;
+    else trace.uncaught += dropped;
+}
+
+static void gyro_trace_tick(Gyro *self) {
+    if (!trace.on) return;
+    if (!trace.active) {
+        if (fabsf(trace.dps) < TRACE_START_DPS) {
+            memset(&trace, 0, sizeof(trace));
+            trace.on = true;
+            return;
+        }
+        trace.active = true;
+    }
+    trace.ticks++;
+    bool quiet = fabsf(trace.dps) < TRACE_QUIET_DPS && self->stick_x.debt == 0;
+    trace.quiet_ticks = quiet ? trace.quiet_ticks + 1 : 0;
+    trace.dps = 0;  // Disengaged ticks do not report a rate.
+    if (trace.quiet_ticks < TRACE_QUIET_MS * CFG_TICK_FREQUENCY / 1000) return;
+    float ms = 1000.0 / CFG_TICK_FREQUENCY;
+    // Short lines: the log transport loses bytes now and then, and short
+    // lines keep the rest readable when it does.
+    info("GYRO: flick phys=%.1f peak=%.0fdps\n", trace.physical, trace.peak_dps);
+    info("GYRO:  want=%.1f shaped=%.1f credit=%.1f\n", trace.wanted, trace.shaped, trace.credited);
+    info("GYRO:  drop cap=%.1f nocatch=%.1f diseng=%.1f over=%.1f\n",
+        trace.capped, trace.uncaught, trace.disengaged, trace.overshoot);
+    info("GYRO:  edge=%.0fms diseng=%.0fms total=%.0fms\n",
+        trace.edge_ticks * ms, trace.disengaged_ticks * ms,
+        (trace.ticks - trace.quiet_ticks) * ms);
+    info("GYRO:  rws=%.2f turn=%.0f boost=%.0f delay=%.0fms ramp=%.0fms\n",
+        self->stick_x.rws, self->stick_x.turn_dps, self->stick_x.boost_dps,
+        self->stick.boost_delay_s * 1000, self->stick.boost_ramp_s * 1000);
+    info("GYRO:  curve=%.1f dz=%.1f%% rest=%.1f win=%u catchup=%i\n",
+        self->stick.curve, self->stick.deadzone * 100, self->stick.rest_dps,
+        self->stick.window_ticks, self->stick.catchup);
+    memset(&trace, 0, sizeof(trace));
+    trace.on = true;
+}
+
+// Gyro-to-stick by RWS (Steam Input style), for both stick axes together:
+// want_dps is the in-game turn speed wanted per axis (the physical rotation
+// times RWS, plus the stick mix), and the turn this tick as a fraction of
+// what the game turns in one tick at full deflection (turn_dps) is the turn
+// speed asked of the stick. Games treat the stick as a circle: the deadzone,
+// the response curve and the clamp at full deflection all act on the length
+// of the deflection, and the direction picks how it splits between the axes
+// (each at its own turn speed). So the speed vector keeps its direction, and
+// only its length goes through the inverse of the game's response curve (a
+// power curve with the given exponent, 1 = linear). Axes without a turn speed
+// are left out (zero), they keep the percent deflection.
+//
+// Turning faster than the game can follow saturates the stick (length 1); with
+// catch-up the surplus is banked in debt (in-game degrees, signed, per axis)
+// and paid out on the following ticks, so the camera still ends up at the full
+// angle. Reversing the controller eats into the debt first, as it would with
+// any other surplus movement.
 //
 // Edge boost: some games add extra turn speed once the stick has been held at
 // full deflection for a delay, ramping in over a ramp time. The firmware keeps
 // its own copy of that timer, so a saturated tick is credited with the turn
-// the game actually makes, boost included, and catch-up pays out faster.
-// A turn between the base and boosted speed cannot be matched: the game only
-// offers the base speed below the edge and the boosted one at it. The stick
-// stays at the edge anyway and the overshoot is dropped (the camera runs
-// ahead of RWS until the turn slows below the base speed). Paying it back
-// instead means dropping off the edge on alternate ticks, which the game,
-// sampling once per frame, sees as random full/partial deflection: jitter,
-// and a boost timer that keeps restarting.
+// the game actually makes, boost included, and catch-up pays out faster. The
+// timer restarts when the stick leaves the edge or reverses direction. A turn
+// between the base and boosted speed cannot be matched: the game only offers
+// the base speed below the edge and the boosted one at it. The stick stays at
+// the edge anyway and the overshoot is dropped (the camera runs ahead of RWS
+// until the turn slows below the base speed). Paying it back instead means
+// dropping off the edge on alternate ticks, which the game, sampling once per
+// frame, sees as random full/partial deflection: jitter, and a boost timer
+// that keeps restarting.
 //
-// mix_dps is extra in-game turn speed from the stick mix, added to the turn
-// the gyro asks for, so it goes through saturation, catch-up and the curve
-// inversion like any other turn.
-static float gyro_stick_turn(GyroStickAxis *axis, GyroStickConfig *config, float gyro_raw, float mix_dps) {
-    float full_step = axis->turn_dps / CFG_TICK_FREQUENCY;
-    float step = (((gyro_raw / GYRO_RAW_PER_DPS) * axis->rws) + mix_dps) / CFG_TICK_FREQUENCY;
-    float want = step + axis->debt;
-    float speed;
-    float out;
-    if (fabsf(want) >= full_step) {
+// Anti-deadzone: the game ignores deflections inside its inner deadzone and
+// rescales the rest to start from zero there, so a non-zero deflection
+// starts at the deadzone edge instead. A circular deadzone acts on the
+// deflection length; a square (axial) one on each axis on its own.
+static void gyro_stick_turn(Gyro *self, float want_dps_x, float want_dps_y, float *out_x, float *out_y) {
+    GyroStickConfig *config = &(self->stick);
+    GyroStickAxis *axes[2] = {&(self->stick_x), &(self->stick_y)};
+    float want_dps[2] = {want_dps_x, want_dps_y};
+    float full_step[2] = {0, 0};
+    float want[2] = {0, 0};  // In-game degrees wanted this tick.
+    float speed[2] = {0, 0};  // As a fraction of the full deflection turn.
+    for (uint8_t i = 0; i < 2; i++) {
+        if (axes[i]->turn_dps <= 0) continue;
+        full_step[i] = axes[i]->turn_dps / CFG_TICK_FREQUENCY;
+        want[i] = (want_dps[i] / CFG_TICK_FREQUENCY) + axes[i]->debt;
+        speed[i] = want[i] / full_step[i];
+    }
+    float length = sqrtf((speed[0] * speed[0]) + (speed[1] * speed[1]));
+    float dir[2] = {0, 0};
+    if (length > 0) {
+        dir[0] = speed[0] / length;
+        dir[1] = speed[1] / length;
+    }
+    float out[2];  // In-game degrees the game turns this tick.
+    float deflection;  // Stick deflection length, before the anti-deadzone.
+    if (length >= 1) {
         // At the edge: the game turns at the base speed plus whatever part of
         // the boost its edge timer has reached.
-        int8_t dir = sign(want);
-        if (dir != axis->edge_sign) axis->edge_ticks = 0;
-        axis->edge_sign = dir;
-        float held_s = (float)axis->edge_ticks / CFG_TICK_FREQUENCY;
+        float same_dir = (dir[0] * self->stick_edge_dir_x) + (dir[1] * self->stick_edge_dir_y);
+        if (same_dir <= 0) self->stick_edge_ticks = 0;
+        self->stick_edge_dir_x = dir[0];
+        self->stick_edge_dir_y = dir[1];
+        float held_s = (float)self->stick_edge_ticks / CFG_TICK_FREQUENCY;
         float boost;
         if (held_s < config->boost_delay_s) boost = 0;
         else if (config->boost_ramp_s <= 0) boost = 1;
         else boost = min((held_s - config->boost_delay_s) / config->boost_ramp_s, 1);
-        axis->edge_ticks++;
-        speed = dir;
-        out = dir * (full_step + (boost * axis->boost_dps / CFG_TICK_FREQUENCY));
+        self->stick_edge_ticks++;
+        for (uint8_t i = 0; i < 2; i++) {
+            float boost_step = boost * axes[i]->boost_dps / CFG_TICK_FREQUENCY;
+            out[i] = dir[i] * (full_step[i] + boost_step);
+        }
+        deflection = 1;
     } else {
-        axis->edge_ticks = 0;
-        axis->edge_sign = 0;
-        speed = want / full_step;
-        out = want;
+        self->stick_edge_ticks = 0;
+        self->stick_edge_dir_x = 0;
+        self->stick_edge_dir_y = 0;
+        out[0] = want[0];
+        out[1] = want[1];
+        deflection = config->curve == 1 ? length : powf(length, 1 / config->curve);
     }
-    float residual = want - out;
-    // Surplus the game could not follow is kept only with catch-up; boost
-    // overshoot (residual against the turn direction) is dropped.
-    bool surplus = residual * out > 0;
-    axis->debt = (config->catchup && surplus) ? constrain(
-        residual,
-        -CFG_GYRO_STICK_CATCHUP_MAX_DEG,
-        CFG_GYRO_STICK_CATCHUP_MAX_DEG
-    ) : 0;
-    if (config->curve == 1 || fabsf(speed) >= 1) return speed;
-    return sign(speed) * powf(fabsf(speed), 1 / config->curve);
+    for (uint8_t i = 0; i < 2; i++) {
+        float residual = want[i] - out[i];
+        // Surplus the game could not follow is kept only with catch-up; boost
+        // overshoot (residual against the turn direction) is dropped.
+        bool surplus = residual * out[i] > 0;
+        axes[i]->debt = (config->catchup && surplus) ? constrain(
+            residual,
+            -CFG_GYRO_STICK_CATCHUP_MAX_DEG,
+            CFG_GYRO_STICK_CATCHUP_MAX_DEG
+        ) : 0;
+        if (i == 0) gyro_trace_turn(out[0], residual, axes[0]->debt, length >= 1, config->catchup);
+    }
+    float dz = config->deadzone;
+    if (config->deadzone_square) {
+        // Each axis has its own deadzone, and the game rescales each axis on
+        // its own, so each non-zero axis starts at the edge.
+        float d[2] = {dir[0] * deflection, dir[1] * deflection};
+        for (uint8_t i = 0; i < 2; i++) {
+            if (d[i] != 0) d[i] = sign(d[i]) * (dz + ((1 - dz) * fabsf(d[i])));
+        }
+        *out_x = d[0];
+        *out_y = d[1];
+        return;
+    }
+    if (length > 0) deflection = dz + ((1 - dz) * deflection);
+    *out_x = dir[0] * deflection;
+    *out_y = dir[1] * deflection;
 }
 
 // Vertical dampening: gain for the vertical axis, lowered while the horizontal
@@ -444,9 +630,12 @@ void Gyro__report_incremental(Gyro *self) {
             float side_reduction = constrain((max(fabsf(up.x), fabsf(up.z)) - 0.125) / 0.125, 0, 1);
             Vector pitch = (Vector){-up.x * up.y, 1 - (up.y * up.y), -up.z * up.y};
             float pitch_length = sqrtf(vector_dot_product(pitch, pitch));
-            imu_gyro.x = -vector_dot_product(imu_gyro, up);
+            // Both projections take the local rotation, so keep it before
+            // overwriting x (otherwise world yaw leaks into the pitch).
+            Vector local = imu_gyro;
+            imu_gyro.x = -vector_dot_product(local, up);
             imu_gyro.y = pitch_length > 0 ?
-                side_reduction * vector_dot_product(imu_gyro, pitch) / pitch_length : 0;
+                side_reduction * vector_dot_product(local, pitch) / pitch_length : 0;
         } else {
             // Player space keeps local pitch, while combining local yaw and
             // roll. Gravity chooses the turn direction and smoothly limits
@@ -485,12 +674,21 @@ void Gyro__report_incremental(Gyro *self) {
     float mix_dps_y = gyro_stick_mix_value(mix, mix_axis_y, GYRO_STICK_MIX_DPS);
     // Stick deflections, for axes mapped to a gamepad axis instead of a mouse
     // axis. Not affected by the acceleration curve, which shapes mouse speed.
-    float dx = self->stick_x.turn_dps > 0 ?
-        gyro_stick_turn(&(self->stick_x), &(self->stick), imu_gyro.x, mix_dps_x) :
-        gyro_stick_deflection(imu_gyro.x, self->stick_sens_x);
-    float dy = self->stick_y.turn_dps > 0 ?
-        gyro_stick_turn(&(self->stick_y), &(self->stick), imu_gyro.y, mix_dps_y) :
-        gyro_stick_deflection(imu_gyro.y, self->stick_sens_y);
+    float dx = 0;
+    float dy = 0;
+    if (self->stick_x.turn_dps > 0 || self->stick_y.turn_dps > 0) {
+        float rate_x = imu_gyro.x / GYRO_RAW_PER_DPS;
+        float rate_y = imu_gyro.y / GYRO_RAW_PER_DPS;
+        float rest = gyro_stick_rest(rate_x, rate_y, self->stick.rest_dps);
+        float want_x = rate_x * rest * self->stick_x.rws;
+        float want_y = rate_y * rest * self->stick_y.rws;
+        float wanted_x = rate_x * self->stick_x.rws;
+        gyro_stick_window(&(self->stick), &want_x, &want_y);
+        if (self->stick_x.turn_dps > 0) gyro_trace_input(rate_x, wanted_x, want_x);
+        gyro_stick_turn(self, want_x + mix_dps_x, want_y + mix_dps_y, &dx, &dy);
+    }
+    if (self->stick_x.turn_dps <= 0) dx = gyro_stick_deflection(imu_gyro.x, self->stick_sens_x);
+    if (self->stick_y.turn_dps <= 0) dy = gyro_stick_deflection(imu_gyro.y, self->stick_sens_y);
     float dz = gyro_stick_deflection(imu_gyro.z, self->stick_sens_z);
     // Stream to the local web tool (no-op unless recording is active).
     webusb_stream_gyro(
@@ -532,35 +730,41 @@ bool Gyro__is_engaged(Gyro *self) {
 // ratcheting (lifting off to reposition) does not leave the stick deflected.
 // The stick returns to center then, so the game's edge boost resets too.
 static void gyro_stick_debt_clear(Gyro *self) {
-    GyroStickAxis *axes[] = {&(self->stick_x), &(self->stick_y)};
-    for (uint8_t i = 0; i < 2; i++) {
-        axes[i]->debt = 0;
-        axes[i]->edge_ticks = 0;
-        axes[i]->edge_sign = 0;
-    }
+    self->stick_x.debt = 0;
+    self->stick_y.debt = 0;
+    self->stick_edge_ticks = 0;
+    self->stick_edge_dir_x = 0;
+    self->stick_edge_dir_y = 0;
 }
 
 // While the gyro is disengaged, either drop the pending catch-up turn or, if
 // the profile asks for it, keep paying it out through the stick with no new
 // rotation, so a flick followed by lifting off still lands on the full angle.
+// The averaging window is dropped either way: it would be stale on engage.
 static void gyro_disengaged(Gyro *self) {
+    gyro_stick_window_clear();
+    if (trace.on && trace.active) trace.disengaged_ticks++;
     if (!self->stick.catchup || !self->stick.catchup_disengaged) {
+        if (trace.on) trace.disengaged += self->stick_x.debt;
         gyro_stick_debt_clear(self);
         return;
     }
-    if (self->stick_x.turn_dps > 0 && self->stick_x.debt != 0) {
-        float dx = gyro_stick_turn(&(self->stick_x), &(self->stick), 0, 0);
+    if (self->stick_x.debt == 0 && self->stick_y.debt == 0) return;
+    float dx;
+    float dy;
+    gyro_stick_turn(self, 0, 0, &dx, &dy);
+    if (self->stick_x.turn_dps > 0) {
         if (dx >= 0) gyro_stick_output( dx, self->actions_x_pos);
         else         gyro_stick_output(-dx, self->actions_x_neg);
     }
-    if (self->stick_y.turn_dps > 0 && self->stick_y.debt != 0) {
-        float dy = gyro_stick_turn(&(self->stick_y), &(self->stick), 0, 0);
+    if (self->stick_y.turn_dps > 0) {
         if (dy >= 0) gyro_stick_output( dy, self->actions_y_pos);
         else         gyro_stick_output(-dy, self->actions_y_neg);
     }
 }
 
 void Gyro__report(Gyro *self) {
+    trace.on = logging_has_mask(LOG_GYRO);
     gyro_stick_mix_update(&(self->stick_mix));
     if (self->mode == GYRO_MODE_TOUCH_ON) {
         if (self->is_engaged(self)) self->report_incremental(self);
@@ -579,6 +783,7 @@ void Gyro__report(Gyro *self) {
     else if (self->mode == GYRO_MODE_OFF) {
         return;
     }
+    gyro_trace_tick(self);
 }
 
 void Gyro__reset(Gyro *self) {
@@ -591,6 +796,7 @@ void Gyro__reset(Gyro *self) {
     invert_x = false;
     self->stick_mix.held = false;
     gyro_stick_debt_clear(self);
+    gyro_stick_window_clear();
     self->vdamp_level = 0;
     self->pressed_x_pos = false;
     self->pressed_y_pos = false;
@@ -637,7 +843,10 @@ void Gyro__config_stick_turn(
     self->stick_y = y;
     self->stick = config;
     if (self->stick.curve <= 0) self->stick.curve = 1;
+    self->stick.deadzone = constrain(self->stick.deadzone, 0, 0.99);
+    self->stick.window_ticks = constrain(self->stick.window_ticks, 1, GYRO_STICK_WINDOW_MAX_TICKS);
     gyro_stick_debt_clear(self);
+    gyro_stick_window_clear();
 }
 
 void Gyro__config_vdamp(Gyro *self, float strength, float start_dps) {

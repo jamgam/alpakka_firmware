@@ -422,6 +422,10 @@ void Profile__load_from_config(Profile *self, CtrlProfile *profile) {
                 ctrl_gyro.stick_curve * CTRL_GYRO_STICK_CURVE_FACTOR : 1,
             .boost_delay_s = ctrl_gyro.stick_boost_delay * CTRL_GYRO_STICK_BOOST_TIME_FACTOR / 1000.0,
             .boost_ramp_s = ctrl_gyro.stick_boost_ramp * CTRL_GYRO_STICK_BOOST_TIME_FACTOR / 1000.0,
+            .deadzone = ctrl_gyro.stick_deadzone * CTRL_GYRO_STICK_DEADZONE_FACTOR / 100.0,
+            .deadzone_square = ctrl_gyro.stick_deadzone_shape == 1,
+            .rest_dps = ctrl_gyro.stick_rest * CTRL_GYRO_STICK_REST_FACTOR,
+            .window_ticks = (ctrl_gyro.stick_window_ms * CFG_TICK_FREQUENCY) / 1000,
         }
     );
     self->gyro.config_vdamp(
