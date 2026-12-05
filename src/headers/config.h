@@ -24,10 +24,15 @@
 // docs/ctrl_protocol.md). Layer 0 is the base layer and keeps the original NVM
 // slots, so raising this never disturbs profiles already stored. Each extra
 // layer costs 14 more flash sectors and ~52 KB of the RAM profile cache, which
-// is why the default is the minimum that makes the feature useful; the RP2040
-// build cannot fit a third layer, the RP2350 can (BOARD=pico2).
+// is why the default is the minimum that makes the feature useful. The RP2040
+// (264 KB SRAM) overflows its RAM by ~13 KB with 2 layers, so it defaults to
+// 1 (no layer switching); the RP2350 fits 3 (BOARD=pico2).
 #ifndef CFG_PROFILE_LAYERS
-    #define CFG_PROFILE_LAYERS 2
+    #if PICO_RP2040
+        #define CFG_PROFILE_LAYERS 1
+    #else
+        #define CFG_PROFILE_LAYERS 2
+    #endif
 #endif
 #define NVM_PROFILE_TOTAL_SLOTS (NVM_PROFILE_SLOTS * CFG_PROFILE_LAYERS)
 

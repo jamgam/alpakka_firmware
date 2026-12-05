@@ -25,8 +25,8 @@ esac
 
 DEVICE=alpakka_lite
 TICK=${TICK:-1000}  # Override for test builds, eg TICK=8000.
-ARCHIVE=/home/bryan/alpakka-lite-firmware-builds
-APP=/home/bryan/ctrl-app
+ARCHIVE=${ARCHIVE:-$HOME/alpakka-lite-firmware-builds}  # Where builds are kept.
+APP=${APP:-$HOME/ctrl-app}  # The Ctrl app checkout, for its commit and patch.
 # "<board>:<archive subfolder>"
 TARGETS="pico2:pico2 waveshare_rp2350_zero:pico2-zero"
 

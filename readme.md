@@ -1,11 +1,57 @@
-# Alpakka Lite Firmware
+# Alpakka Lite Firmware (jamgam fork)
 
-*Fork of Alpakka controller reference firmware (for Alpakka Lite with Raspberry Pi Pico)*
+*Firmware for the [Alpakka Lite](https://github.com/steviegalluscio/alpakka-lite)
+controller on a Raspberry Pi Pico, Pico 2 or Waveshare RP2350-Zero. A fork of
+[steviegalluscio's Alpakka Lite firmware](https://github.com/steviegalluscio/alpakka_firmware/tree/alpakka-lite),
+itself a fork of the [Input Labs Alpakka firmware](https://github.com/inputlabs/alpakka_firmware).*
+
 ## Project links
-- [Alpakka Lite Docs](https://github.com/steviegalluscio/alpakka-lite).
-- [Alpakka Lite Firmware](https://github.com/steviegalluscio/alpakka_firmware/tree/alpakka-lite). _(you are here)_
-- [Ctrl app (jamgam fork)](https://github.com/jamgam/ctrl-app) — web
-  configuration app with pages for this firmware's custom features.
+- [Alpakka Lite hardware and build guide](https://github.com/steviegalluscio/alpakka-lite).
+- [Upstream Alpakka Lite firmware](https://github.com/steviegalluscio/alpakka_firmware/tree/alpakka-lite).
+- [This firmware](https://github.com/jamgam/alpakka_firmware) (branch `jamgam`). _(you are here)_
+- [Ctrl app (jamgam fork)](https://github.com/jamgam/ctrl-app): the web
+  configuration app, with pages for this firmware's own settings. The stock
+  Ctrl app still works for everything upstream has.
+
+## What this fork adds
+- **Boards:** RP2350 (Raspberry Pi Pico 2, Waveshare RP2350-Zero, see
+  [docs/pinout.md](docs/pinout.md)) next to the RP2040 Pico. RP2350 builds run
+  from SRAM and measure touch in the background on a PIO state machine.
+- **A true 1 kHz loop**, optionally locked to the USB frame, a separate mouse
+  endpoint, and tick rates above 1 kHz for testing (`CFG_TICK_FREQUENCY=8000`).
+- **Gyro:** LSM6DSV FIFO sampling, gyro fusion modes, per-chip alignment
+  calibration (quick calibration bindable), an acceleration curve,
+  real-world sensitivity (counts per 360), Local / World / Player coordinate
+  spaces, gamepad-axis output with a deadzone, smoothing, yaw invert, and
+  stream recording.
+- **Buttons:** extra physical microswitches (7 modded switches with their own
+  per-profile bindings, hold and double actions), scroll-wheel flick buttons,
+  FLICK and SEQUENCE modifiers, and **profile layers** (alternate binding sets
+  swapped by a button, below).
+- **Passthrough:** a DS4-mode USB host driver (eg the Tegenaria Lite) with a
+  live tester feed.
+- **Fixes:** RP2350 flash timing, WebUSB log pacing and corrupt WebUSB
+  packets, passthrough reliability (including held buttons briefly
+  releasing).
+
+The firmware reports version 1.2.0 so the Ctrl app accepts it.
+
+## Getting the firmware
+Prebuilt `.uf2` files for each board are attached to each
+[release](https://github.com/jamgam/alpakka_firmware/releases), and to every
+build in the repo's Actions tab:
+
+| File | Board |
+|---|---|
+| `alpakka_lite_pico2_*.uf2` | Raspberry Pi Pico 2 (RP2350) |
+| `alpakka_lite_rp2350-zero_*.uf2` | Waveshare RP2350-Zero |
+| `alpakka_lite_pico_*.uf2` | Raspberry Pi Pico (RP2040); 1 profile layer, as 2 do not fit its RAM |
+
+All are built for the LSM6DSV IMU at 1000 Hz. To flash: put the controller
+in bootsel mode (Ctrl app > Tools > Restart in bootsel mode, or hold
+Home+Select while plugging it in, or hold the board's BOOT button while
+plugging it in) and copy the `.uf2` onto the drive that appears. Calibrate
+afterwards ([manual](https://inputlabs.io/alpakka/manual/calibrate)).
 
 ## Ctrl protocol
 The controller talks to the Ctrl web app over WebUSB. The spec at
@@ -54,9 +100,10 @@ DEVICE=alpakka_lite CFG_TICK_FREQUENCY=500 CFG_IMU_TICK_SAMPLES=64 make
 ## Profile layers
 Each profile stores several complete binding sets ("layers"), swapped on the
 fly by a bindable action, and edited from the layer tabs on the app's profile
-page. The default is 2 layers per profile; `CFG_PROFILE_LAYERS` raises it, at
-the cost of 14 flash sectors and about 52 KB of RAM per extra layer (the RP2040
-build has no room for a third, `BOARD=pico2` does):
+page. The default is 2 layers per profile on the RP2350; `CFG_PROFILE_LAYERS`
+raises it, at the cost of 14 flash sectors and about 52 KB of RAM per extra
+layer. The RP2040 build defaults to 1 layer (no switching), as 2 overflow its
+RAM by about 13 KB; `BOARD=pico2` fits 3:
 ```
 DEVICE=alpakka_lite BOARD=pico2 CFG_PROFILE_LAYERS=3 make
 ```
@@ -88,8 +135,8 @@ of the 520 KB SRAM, leaving room for a third profile layer.
 
 ## Archiving builds
 `build/alpakka.uf2` is overwritten by every build, so any build worth keeping
-(anything flashed to hardware) is archived in `/home/bryan/alpakka-lite-firmware-builds`
-before the next build clobbers it. That directory is the revert path: to go
+(anything flashed to hardware) is archived in `$ARCHIVE` (default
+`~/alpakka-lite-firmware-builds`) before the next build clobbers it. That directory is the revert path: to go
 back to an earlier firmware, put the controller in bootsel mode and copy the
 archived `.uf2` over.
 

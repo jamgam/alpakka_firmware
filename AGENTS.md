@@ -23,5 +23,5 @@ limited to workflow hints that don't belong in user-facing docs.
   (Pico 2 and RP2350-Zero, 1000 Hz) with `sh scripts/archive_builds.sh
   <label> "<summary>"`, where `<label>` is a short kebab-case tag naming the
   feature/work (e.g. `turn-buttons`). Builds land in
-  `/home/bryan/alpakka-lite-firmware-builds/{pico2,pico2-zero}/` (see
+  `$ARCHIVE/{pico2,pico2-zero}/` (default `~/alpakka-lite-firmware-builds`; see
   "Archiving builds" in the readme). Report the archived paths.

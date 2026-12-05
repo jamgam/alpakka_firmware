@@ -1,11 +1,21 @@
 name: Firmware Build
 
+# Builds the Alpakka Lite firmware for every supported board on each push and
+# pull request (the .uf2 files are in the run's artifacts). Pushing a tag
+# named v* also publishes them as a GitHub release.
+
 on:
   push:
     branches:
-      - main
+      - jamgam
+    tags:
+      - 'v*'
+  pull_request:
   # Manual trigger on UI.
   workflow_dispatch:
+
+permissions:
+  contents: write  # To publish releases on tags.
 
 jobs:
   build:
@@ -29,64 +39,55 @@ jobs:
         with:
           path: deps/
           # Unique identifier by concatenation.
-          key: pico-sdk_${{ env.SDK_TAG }}_${{ env.ARM_FILENAME_LINUX_X86_64 }}_v4
+          key: pico-sdk_${{ env.SDK_TAG }}_${{ env.ARM_FILENAME_LINUX_X86_64 }}_${{ env.PICO_PIO_USB_TAG }}_${{ env.TUSB_XINPUT_TAG }}_lite_v1
 
       - name: Dependencies from internet
         if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: make install
+        run: DEVICE=alpakka_lite make install
 
       - name: Build
         run: |
-          VERSION=$(echo ${GITHUB_REF} | sed 's|refs/tags/||; s|refs/heads/||; s|[.-]|_|g')
+          VERSION=$(echo ${GITHUB_REF} | sed 's|refs/tags/||; s|refs/heads/||; s|refs/pull/||; s|[./-]|_|g')
           echo "VERSION=$VERSION" >> $GITHUB_ENV
           echo "VERSION=$VERSION"
 
-          make clean
-          DEVICE=alpakka_v0 make
-          mv build/alpakka.uf2 alpakka_pico_${VERSION}.uf2
+          # "<pico-sdk board>:<file name>"
+          for target in pico2:pico2 waveshare_rp2350_zero:rp2350-zero pico:pico; do
+            BOARD=${target%%:*}
+            NAME=alpakka_lite_${target#*:}_${VERSION}.uf2
+            make clean
+            DEVICE=alpakka_lite BOARD=$BOARD CFG_TICK_FREQUENCY=1000 make
+            mv build/alpakka.uf2 $NAME
+          done
 
-          make clean
-          DEVICE=alpakka_v1 make
-          mv build/alpakka.uf2 alpakka_marmota_${VERSION}.uf2
-
-          make clean
-          DEVICE=dongle make
-          mv build/alpakka.uf2 dongle_marmota_${VERSION}.uf2
-
-          ls -l
-          shasum alpakka_pico_${VERSION}.uf2
-          shasum alpakka_marmota_${VERSION}.uf2
-          shasum dongle_marmota_${VERSION}.uf2
-
-          echo -e "\
-          =================================
-          This firmware build was automated
-          =================================
-
-          Branch / Tag:
-          ${GITHUB_REF}
-
-          Commit:
-          ${GITHUB_SHA}
-
-          Checksums:
-          \$ shasum alpakka_pico_${VERSION}.uf2
-          $(cat alpakka_pico_${VERSION}.uf2 | shasum | head -c 40)
-          \$ shasum alpakka_marmota_${VERSION}.uf2
-          $(cat alpakka_marmota_${VERSION}.uf2 | shasum | head -c 40)
-          \$ shasum dongle_marmota_${VERSION}.uf2
-          $(cat dongle_marmota_${VERSION}.uf2 | shasum | head -c 40)
-
-          Job:
-          ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
-          " > metadata.txt
+          {
+            echo "================================="
+            echo "This firmware build was automated"
+            echo "================================="
+            echo
+            echo "Branch / Tag: ${GITHUB_REF}"
+            echo "Commit:       ${GITHUB_SHA}"
+            echo "Built with:   DEVICE=alpakka_lite BOARD=<board> CFG_TICK_FREQUENCY=1000 make"
+            echo
+            echo "Checksums (sha1):"
+            shasum alpakka_lite_*.uf2
+            echo
+            echo "Job: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > metadata.txt
+          cat metadata.txt
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: alpakka_artifacts
+          name: alpakka_lite_${{ env.VERSION }}
           path: |
-            alpakka_pico_${{env.VERSION}}.uf2
-            alpakka_marmota_${{env.VERSION}}.uf2
-            dongle_marmota_${{env.VERSION}}.uf2
+            alpakka_lite_*.uf2
             metadata.txt
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" alpakka_lite_*.uf2 metadata.txt \
+            --title "${GITHUB_REF_NAME}" --generate-notes

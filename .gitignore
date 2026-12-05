@@ -3,3 +3,9 @@ deps*/
 .vscode
 **/.DS_Store
 src/headers/version.h
+__pycache__/
+*.pyc
+.claude/
+logs/
+*.orig
+*.before-*
