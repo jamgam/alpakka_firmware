@@ -62,8 +62,16 @@ bool webusb_transfer_wired(Ctrl ctrl) {
     if (usbd_edpt_busy(0, ADDR_WEBUSB_IN)) return false;
     // Claim USB endpoint.
     if (!usbd_edpt_claim(0, ADDR_WEBUSB_IN)) return false;
+    // Transfer from a buffer that outlives this call, never from `ctrl` (a
+    // copy on this function's stack): TinyUSB's RP2040-E15 workaround defers
+    // copying a bulk IN packet to the next SOF when the transfer starts in the
+    // last 200 us of a frame, and by then the stack has been reused, so the
+    // app received garbage (corrupt logs, profiles that failed to load). One
+    // buffer is enough: the endpoint is not busy, so the last packet is done.
+    static Ctrl tx;
+    tx = ctrl;
     // Transfer data.
-    bool success = usbd_edpt_xfer(0, ADDR_WEBUSB_IN, (uint8_t*)&ctrl, ctrl.len+4);
+    bool success = usbd_edpt_xfer(0, ADDR_WEBUSB_IN, (uint8_t*)&tx, ctrl.len+4);
     // Release USB endpoint.
     usbd_edpt_release(0, ADDR_WEBUSB_IN);
     return success;
