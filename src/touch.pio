@@ -1,0 +1,29 @@
+; SPDX-License-Identifier: GPL-2.0-only
+
+; Touch charge-time measurement in the background (see touch.c), the same
+; settle / flip / time sequence as touch_get_elapsed(), but counted in system
+; clock cycles instead of 1 us timer ticks, so a single sample has enough
+; resolution and the CPU only drains the RX FIFO.
+;
+; Set pin: PIN_TOUCH_OUT. In pin and jmp pin: PIN_TOUCH_IN. The program always
+; settles high and times the fall; the inverted polarity mode is applied with
+; GPIO in/out overrides. Each counted iteration is 2 cycles. Pushes the
+; iteration count; when the RX FIFO is full new samples are dropped. A pad
+; stuck at one level stalls the program, so no samples arrive (read as a
+; timeout by touch.c).
+
+.program touch
+.wrap_target
+    set pins, 1         ; Settle level.
+    wait 1 pin 0        ; Until the input follows.
+    mov x, ~null        ; X = 0xFFFFFFFF, counts down.
+    set pins, 0         ; Flip, start timing.
+count:
+    jmp pin, still      ; Input not flipped yet.
+    jmp done
+still:
+    jmp x--, count
+done:
+    mov isr, ~x         ; Iterations counted.
+    push noblock
+.wrap

@@ -26,6 +26,12 @@
 // Smooting of the dynamic threshold (not the sampling).
 #define TOUCH_AUTO_SMOOTH  (CFG_TICK_FREQUENCY)  // 1 second.
 
+// Measure in the background on a PIO state machine (touch.pio) instead of
+// busy-waiting on the pins. pio0 belongs to the USB host passthrough.
+#if defined DEVICE_ALPAKKA_LITE && PICO_RP2350
+    #define TOUCH_PIO pio2
+#endif
+
 // Debounce.
 #define TOUCH_DEBOUNCE 100  // Milliseconds.
 

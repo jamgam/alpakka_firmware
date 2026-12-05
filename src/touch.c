@@ -47,10 +47,68 @@ There are 2 modes of operation:
 #include "pin.h"
 #include "common.h"
 #include "logging.h"
+#ifdef TOUCH_PIO
+    #include <hardware/clocks.h>
+    #include <hardware/pio.h>
+    #include "touch.pio.h"
+#endif
 
 uint8_t polarity_mode = 0;
 int8_t sens_from_config = 0;
 float baseline = 0;
+
+#ifdef TOUCH_PIO
+// Background measurement (touch.pio): when running, touch_status() averages
+// the samples queued since the previous call instead of busy-waiting on the
+// pins (touch_get_elapsed_multisample), which took most of a tick.
+static bool pio_running = false;
+static PIO touch_pio = TOUCH_PIO;
+static uint touch_sm = 0;
+static float cycles_per_us = 1;
+
+// The program always settles high and times the fall: the other polarity
+// inverts both pins at the pad.
+static void touch_pio_apply_polarity() {
+    bool invert = !polarity_mode;
+    gpio_set_outover(PIN_TOUCH_OUT, invert ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
+    gpio_set_inover(PIN_TOUCH_IN, invert ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
+}
+
+static void touch_pio_start() {
+    touch_sm = pio_claim_unused_sm(touch_pio, true);
+    uint offset = pio_add_program(touch_pio, &touch_program);
+    pio_sm_config c = touch_program_get_default_config(offset);
+    sm_config_set_set_pins(&c, PIN_TOUCH_OUT, 1);
+    sm_config_set_in_pins(&c, PIN_TOUCH_IN);
+    sm_config_set_jmp_pin(&c, PIN_TOUCH_IN);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    sm_config_set_clkdiv(&c, 1);
+    pio_gpio_init(touch_pio, PIN_TOUCH_OUT);
+    pio_sm_set_consecutive_pindirs(touch_pio, touch_sm, PIN_TOUCH_OUT, 1, true);
+    touch_pio_apply_polarity();
+    pio_sm_init(touch_pio, touch_sm, offset, &c);
+    pio_sm_set_enabled(touch_pio, touch_sm, true);
+    cycles_per_us = clock_get_hz(clk_sys) / 1000000.0;
+    pio_running = true;
+    info("  Touch: PIO measurement (pio%u sm%u)\n", pio_get_index(touch_pio), touch_sm);
+}
+
+// Average of the samples queued since the last call, in microseconds like
+// touch_get_elapsed_multisample(). No samples means the pad did not settle or
+// flip at all, read as a timeout like the CPU measurement does.
+static float touch_pio_read() {
+    float total = 0;
+    uint32_t samples = 0;
+    while (!pio_sm_is_rx_fifo_empty(touch_pio, touch_sm)) {
+        uint32_t iterations = pio_sm_get(touch_pio, touch_sm);
+        float us = (iterations * 2) / cycles_per_us;
+        total += min(us, (float)TOUCH_TIMEOUT);
+        samples++;
+    }
+    if (samples == 0) return TOUCH_TIMEOUT;
+    return total / samples;
+}
+#endif
 
 void touch_load_from_config() {
     // Load sensitivity presets.
@@ -59,6 +117,9 @@ void touch_load_from_config() {
     // Load polarity.
     Config *config = config_read();
     polarity_mode = !config->touch_invert_polarity;
+    #ifdef TOUCH_PIO
+        if (pio_running) touch_pio_apply_polarity();
+    #endif
     // Reset to initial baseline.
     baseline = TOUCH_AUTO_START_V1_GEN0;
     #ifdef DEVICE_ALPAKKA_V0
@@ -154,7 +215,11 @@ bool touch_status() {
     static uint32_t disengaged_last_ts = 0;
     static float elapsed_prev = 0;
     // Measure and smooth.
-    float elapsed = touch_get_elapsed_multisample();
+    #ifdef TOUCH_PIO
+        float elapsed = pio_running ? touch_pio_read() : touch_get_elapsed_multisample();
+    #else
+        float elapsed = touch_get_elapsed_multisample();
+    #endif
     float smoothed = (elapsed + elapsed_prev) / 2;
     elapsed_prev = elapsed;
     // Determine threshold.
@@ -203,11 +268,11 @@ bool touch_status() {
 // Probe timings and show them in the startup log.
 void touch_log_probe() {
     uint8_t t0 = touch_get_elapsed();
-    sleep_ms(CFG_TICK_INTERVAL_IN_MS);
+    sleep_us(CFG_TICK_INTERVAL_IN_US);
     uint8_t t1 = touch_get_elapsed();
-    sleep_ms(CFG_TICK_INTERVAL_IN_MS);
+    sleep_us(CFG_TICK_INTERVAL_IN_US);
     uint8_t t2 = touch_get_elapsed();
-    sleep_ms(CFG_TICK_INTERVAL_IN_MS);
+    sleep_us(CFG_TICK_INTERVAL_IN_US);
     uint8_t t3 = touch_get_elapsed();
     info("  Touch readings: %ius %ius %ius %ius\n", t0, t1, t2, t3);
 }
@@ -220,5 +285,8 @@ void touch_init() {
     gpio_set_dir(PIN_TOUCH_IN, GPIO_IN);
     gpio_set_pulls(PIN_TOUCH_IN, false, false);
     touch_load_from_config();
-    touch_log_probe();
+    touch_log_probe();  // CPU measurement, before the PIO takes the out pin.
+    #ifdef TOUCH_PIO
+        touch_pio_start();
+    #endif
 }

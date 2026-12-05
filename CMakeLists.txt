@@ -110,8 +110,13 @@ target_link_libraries(${PROJECT} PRIVATE
     hardware_sync
     hardware_timer
     hardware_sleep
+    hardware_pio
     tinyusb_device
 )
+
+# Background touch measurement (src/touch.pio, used where touch.h defines
+# TOUCH_PIO).
+pico_generate_pio_header(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/src/touch.pio)
 
 target_include_directories(${PROJECT} PUBLIC
     src
